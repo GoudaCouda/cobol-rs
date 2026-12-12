@@ -1,0 +1,10 @@
+[package]
+name = "cobolscope-parser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+antlr4rust = "=0.6.0"
+serde_json = "1"
+serde = "1"
