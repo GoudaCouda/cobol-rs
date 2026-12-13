@@ -4,6 +4,8 @@ pub mod asg;
 mod cobol_runner;
 pub(crate) use cobol_grammar as grammar;
 pub mod preprocessor;
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+pub mod wasm;
 
 pub use asg::visitor::{walk_program, AsgVisitor};
 pub use preprocessor::{
@@ -256,6 +258,74 @@ pub fn parse_file_with_config(path: &Path, options: &ParseOptions) -> Result<Val
         let prep = preprocessor::preprocess_file(&path, &params)?;
         build_ir_from_preprocessed(&prep.code, &prep.source_map, &path, options.format, options.ignore_syntax_errors)
     })
+}
+
+/// Parse in-memory COBOL source text into canonical IR v3 JSON using a JSON map of copybooks.
+///
+/// `copybooks_json` is a JSON object mapping copybook paths or names to their source text
+/// (an empty or whitespace-only string is treated as `{}`).
+///
+/// # Errors
+///
+/// Returns a diagnostic if `format` is invalid, `copybooks_json` is malformed,
+/// copybook resolution fails or cycles, or parsing fails.
+pub fn parse_source_with_copybooks_json(
+    source: &str,
+    source_name: &str,
+    copybooks_json: &str,
+    format: &str,
+    ignore_syntax_errors: bool,
+) -> Result<String, String> {
+    let source_format = SourceFormat::from_arg(format)
+        .map_err(|_| format!("invalid source format '{format}'"))?;
+
+    let copybooks: std::collections::HashMap<String, String> = if copybooks_json.trim().is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        serde_json::from_str(copybooks_json)
+            .map_err(|e| format!("invalid copybooks JSON: {e}"))?
+    };
+
+    let mut entries: Vec<(String, String)> = copybooks.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut resolver = MemoryCopybookResolver::new();
+    let mut registered = std::collections::HashSet::new();
+
+    for (key, content) in &entries {
+        let upper = key.trim().to_ascii_uppercase();
+        if registered.insert(upper) {
+            resolver.insert(key, key, content);
+        }
+    }
+    for (key, content) in &entries {
+        let basename = key.rsplit(['/', '\\']).next().unwrap_or(key).trim();
+        let upper_base = basename.to_ascii_uppercase();
+        if !upper_base.is_empty() && registered.insert(upper_base) {
+            resolver.insert(basename, key, content);
+        }
+    }
+    for (key, content) in &entries {
+        let basename = key.rsplit(['/', '\\']).next().unwrap_or(key).trim();
+        let stem = basename
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(basename);
+        let upper_stem = stem.to_ascii_uppercase();
+        if !upper_stem.is_empty() && registered.insert(upper_stem) {
+            resolver.insert(stem, key, content);
+        }
+    }
+
+    let options = ParseOptions {
+        format: source_format,
+        ignore_syntax_errors,
+        copybook_resolver: Some(Arc::new(resolver)),
+        ..ParseOptions::default()
+    };
+
+    let ir = parse_str(source, source_name, &options)?;
+    serde_json::to_string(&ir).map_err(|e| format!("failed to serialize IR v3: {e}"))
 }
 
 /// Parse in-memory COBOL source text into canonical IR v3 using [`ParseOptions`].
