@@ -20,9 +20,89 @@ use grammar::cobolparser::{
     IdentificationDivisionContextAttrs, ProgramIdParagraphContextAttrs, ProgramUnitContextAttrs,
     StartRuleContext, StartRuleContextAttrs,
 };
-use preprocessor::PreprocessParams;
+use preprocessor::{PreprocessParams, SourceMap};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+
+const PARSER_STACK_SIZE: usize = 16 * 1024 * 1024;
+
+fn run_with_parser_stack<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    std::thread::Builder::new()
+        .stack_size(PARSER_STACK_SIZE)
+        .spawn(f)
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "parser thread panicked".to_owned())?
+}
+
+/// Lowered Abstract Semantic Graph (ASG) for a COBOL program unit.
+#[derive(Clone, Debug)]
+pub struct ProgramAsg {
+    pub program_id: String,
+    pub source_map: SourceMap,
+    pub environment: EnvironmentDivisionAsg,
+    pub data: DataDivisionAsg,
+    pub procedure: ProcedureDivisionAsg,
+}
+
+/// Analyze a COBOL source file and return its typed Abstract Semantic Graph ([`ProgramAsg`]).
+///
+/// # Errors
+///
+/// Returns a diagnostic on source I/O errors, missing or ambiguous copybooks,
+/// or invalid syntax (when `ignore_syntax_errors` is `false`).
+///
+/// ```no_run
+/// use cobol_rs::{analyze_file, ParseOptions};
+/// use std::path::{Path, PathBuf};
+///
+/// let options = ParseOptions {
+///     copybook_dirs: vec![PathBuf::from("./copybooks")],
+///     ..ParseOptions::default()
+/// };
+/// let program = analyze_file(Path::new("HELLO.cbl"), &options)?;
+/// println!("Program: {}", program.program_id);
+/// for para in &program.procedure.paragraphs {
+///     println!("  Paragraph: {} ({} statements)", para.name, para.statements.len());
+/// }
+/// # Ok::<(), String>(())
+/// ```
+pub fn analyze_file(path: &Path, options: &ParseOptions) -> Result<ProgramAsg, String> {
+    let path = path.to_path_buf();
+    let options = options.clone();
+    run_with_parser_stack(move || {
+        let params = PreprocessParams {
+            format: options.format,
+            directories: &options.copybook_dirs,
+            extensions: &options.copybook_extensions,
+            ignore_syntax_errors: options.ignore_syntax_errors,
+        };
+        let prep = preprocessor::preprocess_file(&path, &params)?;
+        let tree = cobol_runner::parse_cobol(&prep.code, options.ignore_syntax_errors)?;
+        let fallback_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("PROGRAM")
+            .to_owned();
+        let (program_id, _) = extract_id_division(&tree, &prep.code, &fallback_name);
+        let environment =
+            EnvironmentDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
+        let data = DataDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
+        let procedure =
+            ProcedureDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
+        Ok(ProgramAsg {
+            program_id,
+            source_map: prep.source_map,
+            environment,
+            data,
+            procedure,
+        })
+    })
+}
 
 /// Configuration for parsing a COBOL source file with [`parse_file_with_config`].
 #[derive(Clone, Debug)]
@@ -109,6 +189,21 @@ pub fn parse_file(
 /// Returns a diagnostic on source I/O errors, missing or ambiguous copybooks,
 /// invalid syntax, or a construct outside the supported slice.
 pub fn parse_file_with_options(
+    path: &Path,
+    directories: &[PathBuf],
+    extensions: &[String],
+    format: SourceFormat,
+    ignore_syntax_errors: bool,
+) -> Result<Value, String> {
+    let path = path.to_path_buf();
+    let directories = directories.to_vec();
+    let extensions = extensions.to_vec();
+    run_with_parser_stack(move || {
+        parse_file_inner(&path, &directories, &extensions, format, ignore_syntax_errors)
+    })
+}
+
+fn parse_file_inner(
     path: &Path,
     directories: &[PathBuf],
     extensions: &[String],
