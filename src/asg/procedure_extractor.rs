@@ -1,28 +1,12 @@
 use super::{
     data_extractor::ExtractedDataDivision,
+    expr::ExprCallsAsg,
     procedure::{ParagraphAsg, ProcedureDivisionAsg, SectionAsg},
-    statement_asg::StatementAsg,
+    statement_asg::{LiteralTrimMode, StatementAsg, TypedRoleExpr},
+    symbols::SymbolTable,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
-
-const FIGURATIVE_LITERALS: [&str; 15] = [
-    "SPACE",
-    "SPACES",
-    "ZERO",
-    "ZEROS",
-    "ZEROES",
-    "HIGH-VALUE",
-    "HIGH-VALUES",
-    "LOW-VALUE",
-    "LOW-VALUES",
-    "QUOTE",
-    "QUOTES",
-    "NULL",
-    "NULLS",
-    "TRUE",
-    "FALSE",
-];
+use std::collections::HashMap;
 
 pub struct ExtractedProcedureDivision {
     pub using_parameters: Vec<Value>,
@@ -55,10 +39,14 @@ struct StatementIr {
     remainder: Option<String>,
     expression: Option<String>,
     into: Option<String>,
+    key: Option<String>,
     file: Option<String>,
+    record: Option<String>,
     program: Option<String>,
     giving: Option<String>,
     using_parameters: Vec<String>,
+    call_arguments: Vec<Value>,
+    alter_targets: Vec<String>,
     is_inline: bool,
     is_corresponding: bool,
     corresponding_text: Option<String>,
@@ -67,8 +55,7 @@ struct StatementIr {
     raw_text: String,
     source_field_ids: Vec<String>,
     target_field_ids: Vec<String>,
-    unresolved_fallback_count: usize,
-    asg_call_delta: isize,
+    asg_calls: usize,
     condition88_names: Vec<String>,
     literal_values: Vec<String>,
     ref_modifications: Vec<Value>,
@@ -76,6 +63,7 @@ struct StatementIr {
     else_statements: Vec<StatementIr>,
     nested_statements: Vec<StatementIr>,
     when_branches: Vec<(Vec<String>, Vec<StatementIr>)>,
+    search_when_branches: Vec<(Option<String>, Vec<StatementIr>)>,
     when_other_statements: Vec<StatementIr>,
     invalid_key_statements: Vec<StatementIr>,
     not_invalid_key_statements: Vec<StatementIr>,
@@ -83,6 +71,10 @@ struct StatementIr {
     not_on_exception_statements: Vec<StatementIr>,
     at_end_statements: Vec<StatementIr>,
     not_at_end_statements: Vec<StatementIr>,
+    on_size_error_statements: Vec<StatementIr>,
+    not_on_size_error_statements: Vec<StatementIr>,
+    on_overflow_statements: Vec<StatementIr>,
+    not_on_overflow_statements: Vec<StatementIr>,
     location: super::SourceLocation,
 }
 
@@ -93,7 +85,7 @@ pub fn extract_procedure_division(
     let mut using_parameters = Vec::new();
     let mut total_calls = 0usize;
     for up in &asg.using_parameters {
-        let fid = resolve_id(&up.name, &data.name_to_id);
+        let fid = data.symbol_table.resolve_expr(&up.name).map(|r| r.field_id);
         if fid.is_some() {
             total_calls += 1;
         }
@@ -110,47 +102,50 @@ pub fn extract_procedure_division(
     let giving_field_id = asg
         .giving_parameter
         .as_deref()
-        .and_then(|g| resolve_id(g, &data.name_to_id));
+        .and_then(|g| data.symbol_table.resolve_expr(g).map(|r| r.field_id));
 
-    let mut cond88_by_name: HashMap<String, (String, String, Vec<String>)> = HashMap::new();
-    for f in data
-        .working_storage
-        .iter()
-        .chain(data.linkage.iter())
-        .chain(data.local_storage.iter())
-    {
-        index_cond88(f, &mut cond88_by_name);
-    }
-    for (_, _, recs) in &data.file_section {
-        for f in recs {
-            index_cond88(f, &mut cond88_by_name);
+    let mut file_to_record_ids: HashMap<String, Vec<String>> = HashMap::new();
+    for (fd_name, _, records) in &data.file_section {
+        let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+        if !ids.is_empty() {
+            file_to_record_ids.insert(fd_name.trim().to_ascii_uppercase(), ids);
         }
     }
 
     let mut total_statements = 0usize;
     for s in &asg.top_level_statements {
-        let mapped = map_statement(s, &data.name_to_id, &cond88_by_name);
+        let mapped = map_statement(s, &data.symbol_table, &file_to_record_ids);
         let mut all_nested = Vec::new();
         collect_nested(&mapped, &mut all_nested);
         for n in all_nested {
-            total_calls += count_stmt_asg_calls(n, data, &cond88_by_name);
+            total_calls += n.asg_calls;
         }
     }
     let mut sections_json = Vec::new();
     for sec in &asg.sections {
         total_statements += sec.statements.len();
-        for s in &sec.statements {
-            let mapped = map_statement(s, &data.name_to_id, &cond88_by_name);
+        let mapped_stmts: Vec<StatementIr> = sec
+            .statements
+            .iter()
+            .map(|s| map_statement(s, &data.symbol_table, &file_to_record_ids))
+            .collect();
+        for mapped in &mapped_stmts {
             let mut all_nested = Vec::new();
-            collect_nested(&mapped, &mut all_nested);
+            collect_nested(mapped, &mut all_nested);
             for n in all_nested {
-                total_calls += count_stmt_asg_calls(n, data, &cond88_by_name);
+                total_calls += n.asg_calls;
             }
         }
-        sections_json.push(section_to_json(sec, data, &cond88_by_name));
+        sections_json.push(section_to_json(sec, &mapped_stmts));
     }
 
-    type ParaIrEntry = (ParagraphAsg, Vec<StatementIr>, Vec<String>, bool, Option<String>);
+    struct ParaIrEntry {
+        para: ParagraphAsg,
+        stmts: Vec<StatementIr>,
+        successors: Vec<String>,
+        is_terminal: bool,
+        fallthrough: Option<String>,
+    }
     let mut para_ir_list: Vec<ParaIrEntry> = Vec::new();
     let mut para_index_by_name: HashMap<String, usize> = HashMap::new();
 
@@ -159,7 +154,7 @@ pub fn extract_procedure_division(
         let stmts: Vec<StatementIr> = p
             .statements
             .iter()
-            .map(|s| map_statement(s, &data.name_to_id, &cond88_by_name))
+            .map(|s| map_statement(s, &data.symbol_table, &file_to_record_ids))
             .collect();
 
         let mut all_nested = Vec::new();
@@ -196,42 +191,70 @@ pub fn extract_procedure_division(
             .is_some_and(|last| last.stmt_type == "GOBACK" || last.stmt_type == "STOP");
 
         para_index_by_name.insert(p.name.to_ascii_uppercase(), idx);
-        para_ir_list.push((p.clone(), stmts, successors, is_terminal, None));
+        para_ir_list.push(ParaIrEntry {
+            para: p.clone(),
+            stmts,
+            successors,
+            is_terminal,
+            fallthrough: None,
+        });
     }
 
     let mut called_by: Vec<Vec<String>> = vec![Vec::new(); para_ir_list.len()];
+    let mut asg_para_calls_map: HashMap<String, Vec<String>> = HashMap::new();
     for i in 0..para_ir_list.len() {
         if i + 1 < para_ir_list.len() {
-            let is_term_or_goto = para_ir_list[i].3
-                || para_ir_list[i].1.last().is_some_and(|last| {
+            let is_term_or_goto = para_ir_list[i].is_terminal
+                || para_ir_list[i].stmts.last().is_some_and(|last| {
                     last.stmt_type == "GO_TO"
                         && last.target.is_some()
                         && last.depending_on.is_none()
                 });
             if !is_term_or_goto {
-                para_ir_list[i].4 = Some(para_ir_list[i + 1].0.name.clone());
+                para_ir_list[i].fallthrough = Some(para_ir_list[i + 1].para.name.clone());
             }
         }
 
-        let caller_name = para_ir_list[i].0.name.clone();
+        let caller_name = para_ir_list[i].para.name.clone();
         let mut all_nested = Vec::new();
-        for s in &para_ir_list[i].1 {
+        for s in &para_ir_list[i].stmts {
             collect_nested(s, &mut all_nested);
         }
         for s in all_nested {
+            total_calls += s.asg_calls;
+            if s.stmt_type == "ENTRY" {
+                continue;
+            }
             if s.stmt_type == "PERFORM" {
                 if let Some(target) = &s.target {
                     if let Some(thru) = &s.thru {
+                        let call_text = format!("{target}THRU{thru}");
+                        if let Some(&j) = para_index_by_name.get(&target.to_ascii_uppercase()) {
+                            let tname = para_ir_list[j].para.name.clone();
+                            asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
+                        }
+                        if let Some(&j) = para_index_by_name.get(&thru.to_ascii_uppercase()) {
+                            let tname = para_ir_list[j].para.name.clone();
+                            asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
+                        }
                         let mut in_range = false;
-                        for (j, (cand, _, _, _, _)) in para_ir_list.iter().enumerate() {
-                            if cand.name.eq_ignore_ascii_case(target) {
+                        for (j, entry) in para_ir_list.iter().enumerate() {
+                            if entry.para.name.eq_ignore_ascii_case(target) {
                                 in_range = true;
                             }
                             if in_range {
                                 if !called_by[j].contains(&caller_name) {
                                     called_by[j].push(caller_name.clone());
                                 }
-                                if cand.name.eq_ignore_ascii_case(thru) {
+                                if !entry.para.name.eq_ignore_ascii_case(target)
+                                    && !entry.para.name.eq_ignore_ascii_case(thru)
+                                {
+                                    asg_para_calls_map
+                                        .entry(entry.para.name.clone())
+                                        .or_default()
+                                        .push(call_text.clone());
+                                }
+                                if entry.para.name.eq_ignore_ascii_case(thru) {
                                     break;
                                 }
                             }
@@ -240,6 +263,8 @@ pub fn extract_procedure_division(
                         if !called_by[j].contains(&caller_name) {
                             called_by[j].push(caller_name.clone());
                         }
+                        let tname = para_ir_list[j].para.name.clone();
+                        asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
                     }
                 }
             } else if s.stmt_type == "GO_TO" {
@@ -259,72 +284,16 @@ pub fn extract_procedure_division(
                         if !called_by[j].contains(&caller_name) {
                             called_by[j].push(caller_name.clone());
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut asg_para_calls_map: HashMap<String, Vec<String>> = HashMap::new();
-    for i in 0..para_ir_list.len() {
-        let mut all_nested = Vec::new();
-        for s in &para_ir_list[i].1 {
-            collect_nested(s, &mut all_nested);
-        }
-        for s in all_nested {
-            total_calls += count_stmt_asg_calls(s, data, &cond88_by_name);
-            if s.stmt_type == "ENTRY" {
-                continue;
-            }
-            if s.stmt_type == "PERFORM" {
-                if let Some(target) = &s.target {
-                    if let Some(thru) = &s.thru {
-                        let call_text = format!("{target}THRU{thru}");
-                        if let Some(&j) = para_index_by_name.get(&target.to_ascii_uppercase()) {
-                            let tname = para_ir_list[j].0.name.clone();
-                            asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
-                        }
-                        if let Some(&j) = para_index_by_name.get(&thru.to_ascii_uppercase()) {
-                            let tname = para_ir_list[j].0.name.clone();
-                            asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
-                        }
-                        let mut in_range = false;
-                        for (cand, _, _, _, _) in &para_ir_list {
-                            if cand.name.eq_ignore_ascii_case(target) {
-                                in_range = true;
-                            }
-                            if in_range {
-                                if !cand.name.eq_ignore_ascii_case(target)
-                                    && !cand.name.eq_ignore_ascii_case(thru)
-                                {
-                                    asg_para_calls_map
-                                        .entry(cand.name.clone())
-                                        .or_default()
-                                        .push(call_text.clone());
-                                }
-                                if cand.name.eq_ignore_ascii_case(thru) {
-                                    break;
-                                }
-                            }
-                        }
-                    } else if let Some(&j) = para_index_by_name.get(&target.to_ascii_uppercase()) {
-                        let tname = para_ir_list[j].0.name.clone();
+                        let tname = para_ir_list[j].para.name.clone();
                         asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
                     }
                 }
-            } else if s.stmt_type == "GO_TO" {
-                if let Some(t) = &s.target {
-                    if let Some(&j) = para_index_by_name.get(&t.to_ascii_uppercase()) {
-                        let tname = para_ir_list[j].0.name.clone();
+            } else if s.stmt_type == "ALTER" {
+                for target in &s.alter_targets {
+                    if let Some(&j) = para_index_by_name.get(&target.to_ascii_uppercase()) {
+                        let tname = para_ir_list[j].para.name.clone();
                         asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
-                    }
-                }
-                if let Some(dep) = &s.depending_on {
-                    for tok in extract_depending_targets(dep) {
-                        if let Some(&j) = para_index_by_name.get(&tok.to_ascii_uppercase()) {
-                            let tname = para_ir_list[j].0.name.clone();
-                            asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
-                        }
+                        total_calls += 1;
                     }
                 }
             }
@@ -332,38 +301,36 @@ pub fn extract_procedure_division(
     }
 
     let mut asg_paragraph_calls = Map::new();
-    for (p, _, _, _, _) in &para_ir_list {
-        if let Some(calls) = asg_para_calls_map.remove(&p.name) {
-            asg_paragraph_calls.insert(p.name.clone(), json!(calls));
+    for entry in &para_ir_list {
+        if let Some(calls) = asg_para_calls_map.remove(&entry.para.name) {
+            asg_paragraph_calls.insert(entry.para.name.clone(), json!(calls));
         }
     }
 
     let mut paragraphs_json = Vec::with_capacity(para_ir_list.len());
-    for (idx, (p, stmts, successors, is_terminal, fallthrough)) in
-        para_ir_list.into_iter().enumerate()
-    {
+    for (idx, entry) in para_ir_list.into_iter().enumerate() {
         let mut map = Map::new();
-        map.insert("name".into(), json!(p.name));
-        if let Some(sec) = p.section_parent {
+        map.insert("name".into(), json!(entry.para.name));
+        if let Some(sec) = entry.para.section_parent {
             map.insert("sectionParent".into(), json!(sec));
         }
-        map.insert("location".into(), p.location.to_json());
+        map.insert("location".into(), entry.para.location.to_json());
         if !called_by[idx].is_empty() {
             map.insert("calledBy".into(), json!(called_by[idx]));
         }
-        if !successors.is_empty() {
-            map.insert("successors".into(), json!(successors));
+        if !entry.successors.is_empty() {
+            map.insert("successors".into(), json!(entry.successors));
         }
-        if is_terminal {
+        if entry.is_terminal {
             map.insert("isTerminal".into(), json!(true));
         }
-        if let Some(ft) = fallthrough {
+        if let Some(ft) = entry.fallthrough {
             map.insert("fallthroughSuccessor".into(), json!(ft));
         }
-        if !stmts.is_empty() {
+        if !entry.stmts.is_empty() {
             map.insert(
                 "statements".into(),
-                Value::Array(stmts.iter().map(StatementIr::to_json).collect()),
+                Value::Array(entry.stmts.iter().map(StatementIr::to_json).collect()),
             );
         }
         paragraphs_json.push(Value::Object(map));
@@ -382,94 +349,11 @@ pub fn extract_procedure_division(
     }
 }
 
-fn count_stmt_asg_calls(
-    s: &StatementIr,
-    data: &ExtractedDataDivision,
-    cond88_by_name: &HashMap<String, (String, String, Vec<String>)>,
-) -> usize {
-    if s.stmt_type == "ENTRY" {
-        return s.using_parameters.len();
-    }
-    let count_ununique = |text: &str| -> usize {
-        let mut per_tok = Vec::new();
-        let mut dummy_c = Vec::new();
-        let mut dummy_l = Vec::new();
-        let fb = add_resolved_field_ids_ununique(
-            text,
-            &data.name_to_id,
-            cond88_by_name,
-            &mut per_tok,
-            &mut dummy_c,
-            &mut dummy_l,
-        );
-        per_tok.len().saturating_sub(fb)
-    };
-    if s.stmt_type == "IF" {
-        return s.condition.as_deref().map(count_ununique).unwrap_or(0);
-    }
-    if s.stmt_type == "EVALUATE" {
-        let mut total = 0usize;
-        for subj in &s.operands {
-            total += count_ununique(subj);
-        }
-        for (conds, _) in &s.when_branches {
-            for c in conds {
-                total += count_ununique(c);
-            }
-        }
-        return total;
-    }
-    if s.stmt_type == "PERFORM" {
-        let mut total = 0usize;
-        if let Some(t) = &s.times_expr {
-            total += count_ununique(t);
-        }
-        if let Some(u) = &s.until_condition {
-            total += count_ununique(u);
-        }
-        if let Some(v) = &s.varying_expr {
-            total += count_ununique(v);
-        }
-        return total;
-    }
-    let base = (s.source_field_ids.len() + s.target_field_ids.len())
-        .saturating_sub(s.unresolved_fallback_count) as isize;
-    (base + s.asg_call_delta).max(0) as usize
-}
-
-fn index_cond88(
-    field: &super::data_extractor::DataFieldIr,
-    out: &mut HashMap<String, (String, String, Vec<String>)>,
-) {
-    for c88 in &field.conditions88 {
-        if let Some(cname) = &c88.name {
-            out.insert(
-                cname.to_ascii_uppercase(),
-                (cname.clone(), c88.parent_field_id.clone(), c88.values.clone()),
-            );
-        }
-    }
-    for child in &field.children {
-        index_cond88(child, out);
-    }
-}
-
-fn section_to_json(
-    sec: &SectionAsg,
-    data: &ExtractedDataDivision,
-    cond88_by_name: &HashMap<String, (String, String, Vec<String>)>,
-) -> Value {
+fn section_to_json(sec: &SectionAsg, mapped_stmts: &[StatementIr]) -> Value {
     let mut map = Map::new();
     map.insert("name".into(), json!(sec.name));
     map.insert("location".into(), sec.location.to_json());
-    if !sec.statements.is_empty() {
-        let stmts: Vec<Value> = sec
-            .statements
-            .iter()
-            .map(|s| map_statement(s, &data.name_to_id, cond88_by_name).to_json())
-            .collect();
-        map.insert("statements".into(), Value::Array(stmts));
-    }
+    push_stmt_list(&mut map, "statements", mapped_stmts);
     if !sec.paragraph_names.is_empty() {
         map.insert("paragraphNames".into(), json!(sec.paragraph_names));
     }
@@ -478,22 +362,35 @@ fn section_to_json(
 
 fn collect_nested<'a>(stmt: &'a StatementIr, acc: &mut Vec<&'a StatementIr>) {
     acc.push(stmt);
-    for s in &stmt.then_statements {
-        collect_nested(s, acc);
-    }
-    for s in &stmt.else_statements {
-        collect_nested(s, acc);
-    }
-    for s in &stmt.nested_statements {
-        collect_nested(s, acc);
+    for list in [
+        &stmt.then_statements,
+        &stmt.else_statements,
+        &stmt.nested_statements,
+        &stmt.when_other_statements,
+        &stmt.invalid_key_statements,
+        &stmt.not_invalid_key_statements,
+        &stmt.on_exception_statements,
+        &stmt.not_on_exception_statements,
+        &stmt.at_end_statements,
+        &stmt.not_at_end_statements,
+        &stmt.on_size_error_statements,
+        &stmt.not_on_size_error_statements,
+        &stmt.on_overflow_statements,
+        &stmt.not_on_overflow_statements,
+    ] {
+        for s in list {
+            collect_nested(s, acc);
+        }
     }
     for (_, stmts) in &stmt.when_branches {
         for s in stmts {
             collect_nested(s, acc);
         }
     }
-    for s in &stmt.when_other_statements {
-        collect_nested(s, acc);
+    for (_, stmts) in &stmt.search_when_branches {
+        for s in stmts {
+            collect_nested(s, acc);
+        }
     }
 }
 
@@ -513,125 +410,122 @@ fn extract_depending_targets(dep: &str) -> Vec<String> {
 
 fn map_statement(
     stmt: &StatementAsg,
-    name_to_id: &HashMap<String, String>,
-    cond88_by_name: &HashMap<String, (String, String, Vec<String>)>,
+    symbols: &SymbolTable,
+    file_to_record_ids: &HashMap<String, Vec<String>>,
 ) -> StatementIr {
     let mut source_field_ids = Vec::new();
     let mut target_field_ids = Vec::new();
-    let mut unresolved_fallback_count = 0usize;
-    let mut asg_call_delta = 0isize;
+    let mut asg_calls = if stmt.stmt_type == "ENTRY" {
+        stmt.details.using_parameters.len()
+    } else {
+        0
+    };
     let mut condition88_names = Vec::new();
     let mut literal_values = Vec::new();
     let mut ref_modifications = Vec::new();
+    for rm in &stmt.details.expr_calls.ref_mods {
+        let mut chain = Vec::with_capacity(1 + rm.qualifiers.len());
+        chain.push(rm.base_name.as_str());
+        for q in &rm.qualifiers {
+            chain.push(q.as_str());
+        }
+        let mut obj = Map::new();
+        if let Some(res) = symbols.resolve(&chain) {
+            obj.insert("fieldId".into(), json!(res.field_id));
+        }
+        obj.insert("fieldName".into(), json!(rm.field_name));
+        obj.insert("offsetExpr".into(), json!(rm.offset_expr));
+        if let Some(len) = &rm.length_expr {
+            obj.insert("lengthExpr".into(), json!(len));
+        }
+        ref_modifications.push(Value::Object(obj));
+    }
 
-    if let Some(from) = &stmt.details.from_expr {
-        unresolved_fallback_count += add_resolved_field_ids(from, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-        extract_literals(from, &mut literal_values, LiteralMode::Trimmed);
-        extract_ref_mods(from, name_to_id, &mut ref_modifications);
-    }
-    let mut to_target_calls = 0usize;
-    for to in &stmt.details.to_targets {
-        if stmt.details.to_targets.len() > 1 {
-            let mut per_to = Vec::new();
-            let mut dummy_c = Vec::new();
-            let mut dummy_l = Vec::new();
-            let _ = add_resolved_field_ids(to, name_to_id, cond88_by_name, &mut per_to, Some(&mut source_field_ids), &mut dummy_c, &mut dummy_l, true);
-            to_target_calls += per_to.len();
-        }
-        unresolved_fallback_count += add_resolved_field_ids(to, name_to_id, cond88_by_name, &mut target_field_ids, Some(&mut source_field_ids), &mut condition88_names, &mut literal_values, true);
-        extract_ref_mods(to, name_to_id, &mut ref_modifications);
-    }
-    if stmt.details.to_targets.len() > 1 && to_target_calls > target_field_ids.len() {
-        asg_call_delta += (to_target_calls - target_field_ids.len()) as isize;
-    }
-    let mut string_operand_calls = 0usize;
-    for op in &stmt.details.operands {
-        if stmt.stmt_type == "STRING" {
-            let mut per_op = Vec::new();
-            let mut dummy_c = Vec::new();
-            let mut dummy_l = Vec::new();
-            let _ = add_resolved_field_ids(op, name_to_id, cond88_by_name, &mut per_op, None, &mut dummy_c, &mut dummy_l, true);
-            string_operand_calls += per_op.len();
-        }
-        unresolved_fallback_count += add_resolved_field_ids(op, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-        let lit_mode = if matches!(stmt.stmt_type.as_str(), "STRING" | "UNSTRING")
-            && op.to_ascii_uppercase().starts_with("DELIMITED")
-        {
-            LiteralMode::UntrimmedOnly
-        } else {
-            LiteralMode::Trimmed
-        };
-        extract_literals(op, &mut literal_values, lit_mode);
-        extract_ref_mods(op, name_to_id, &mut ref_modifications);
-    }
-    if stmt.stmt_type == "STRING" && string_operand_calls > source_field_ids.len() {
-        asg_call_delta += (string_operand_calls - source_field_ids.len()) as isize;
-    }
-    for t in &stmt.details.targets {
-        if stmt.stmt_type == "SET" {
-            let mut dummy_cond = Vec::new();
-            let mut dummy_lit = Vec::new();
-            let prev_len = target_field_ids.len();
-            unresolved_fallback_count += add_resolved_field_ids(t, name_to_id, cond88_by_name, &mut target_field_ids, Some(&mut source_field_ids), &mut dummy_cond, &mut dummy_lit, false);
-            if !dummy_cond.is_empty() {
-                asg_call_delta -= (target_field_ids.len() - prev_len) as isize;
-            }
-        } else if stmt.stmt_type != "ENTRY" {
-            if matches!(stmt.stmt_type.as_str(), "ADD" | "DIVIDE") && !stmt.details.is_giving {
-                let prev_src = source_field_ids.len();
-                unresolved_fallback_count += add_resolved_field_ids(t, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-                asg_call_delta -= (source_field_ids.len() - prev_src) as isize;
-            }
-            unresolved_fallback_count += add_resolved_field_ids(t, name_to_id, cond88_by_name, &mut target_field_ids, Some(&mut source_field_ids), &mut condition88_names, &mut literal_values, true);
-            extract_ref_mods(t, name_to_id, &mut ref_modifications);
+    for name in &stmt.details.expr_calls.length_of_targets {
+        if symbols.contains_name(name) {
+            asg_calls += 1;
         }
     }
-    if let Some(rem) = &stmt.details.remainder {
-        unresolved_fallback_count += add_resolved_field_ids(rem, name_to_id, cond88_by_name, &mut target_field_ids, Some(&mut source_field_ids), &mut condition88_names, &mut literal_values, true);
-    }
-    if let Some(cond) = &stmt.details.condition {
-        unresolved_fallback_count += add_resolved_field_ids(cond, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-        extract_literals(
-            cond,
+
+    for role in &stmt.details.source_exprs {
+        asg_calls += resolve_typed_role_expr(
+            role,
+            false,
+            symbols,
+            &mut source_field_ids,
+            &mut target_field_ids,
+            &mut condition88_names,
             &mut literal_values,
-            if stmt.stmt_type == "IF" {
-                LiteralMode::KeepBoth
-            } else {
-                LiteralMode::Trimmed
-            },
         );
-        extract_ref_mods(cond, name_to_id, &mut ref_modifications);
     }
-    if let Some(times) = &stmt.details.times_expr {
-        unresolved_fallback_count += add_resolved_field_ids(times, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
+    for role in &stmt.details.target_exprs {
+        asg_calls += resolve_typed_role_expr(
+            role,
+            true,
+            symbols,
+            &mut source_field_ids,
+            &mut target_field_ids,
+            &mut condition88_names,
+            &mut literal_values,
+        );
     }
-    if let Some(until) = &stmt.details.until_condition {
-        unresolved_fallback_count += add_resolved_field_ids(until, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-        extract_literals(until, &mut literal_values, LiteralMode::Trimmed);
-    }
-    if let Some(varying) = &stmt.details.varying_expr {
-        unresolved_fallback_count += add_resolved_field_ids(varying, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-    }
-    if let Some(dep) = &stmt.details.depending_on {
-        unresolved_fallback_count += add_resolved_field_ids(dep, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-    }
-    if let Some(expr) = &stmt.details.expression {
-        if stmt.stmt_type == "ACCEPT" {
-            unresolved_fallback_count += add_resolved_field_ids(expr, name_to_id, cond88_by_name, &mut target_field_ids, Some(&mut source_field_ids), &mut condition88_names, &mut literal_values, true);
-        } else if !matches!(stmt.stmt_type.as_str(), "SET" | "STRING" | "UNSTRING" | "ADD" | "DIVIDE") {
-            unresolved_fallback_count += add_resolved_field_ids(expr, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-            asg_call_delta += count_length_of_calls(expr, name_to_id) as isize;
-            extract_literals(expr, &mut literal_values, LiteralMode::Trimmed);
-            extract_ref_mods(expr, name_to_id, &mut ref_modifications);
+
+    if stmt.stmt_type == "READ" {
+        let fd_rec_ids = stmt
+            .details
+            .file
+            .as_deref()
+            .and_then(|f| file_to_record_ids.get(&f.trim().to_ascii_uppercase()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if stmt.details.into.is_some() {
+            for rec_id in fd_rec_ids {
+                if !source_field_ids.contains(rec_id) {
+                    source_field_ids.push(rec_id.clone());
+                }
+            }
+        } else {
+            for rec_id in fd_rec_ids {
+                if !target_field_ids.contains(rec_id) {
+                    target_field_ids.push(rec_id.clone());
+                }
+            }
         }
     }
-    for branch in &stmt.details.when_branches {
-        for c in &branch.conditions {
-            unresolved_fallback_count += add_resolved_field_ids(c, name_to_id, cond88_by_name, &mut source_field_ids, None, &mut condition88_names, &mut literal_values, true);
-            extract_literals(c, &mut literal_values, LiteralMode::KeepBoth);
-            extract_ref_mods(c, name_to_id, &mut ref_modifications);
+
+    let mut call_arguments = Vec::new();
+    for (ordinal, arg) in stmt.details.call_args.iter().enumerate() {
+        let mut arg_ids = Vec::new();
+        asg_calls += resolve_call_arg_expr(
+            &arg.calls,
+            symbols,
+            &mut arg_ids,
+            &mut condition88_names,
+            &mut literal_values,
+        );
+        for id in &arg_ids {
+            if !source_field_ids.contains(id) {
+                source_field_ids.push(id.clone());
+            }
+            if arg.mode == "BY_REFERENCE" && !target_field_ids.contains(id) {
+                target_field_ids.push(id.clone());
+            }
         }
+        let mut obj = Map::new();
+        obj.insert("ordinal".into(), json!(ordinal));
+        obj.insert("name".into(), json!(arg.name));
+        if let Some(primary) = arg_ids.first() {
+            obj.insert("fieldId".into(), json!(primary));
+        }
+        obj.insert("mode".into(), json!(arg.mode));
+        call_arguments.push(Value::Object(obj));
     }
+
+    let map_list = |list: &[StatementAsg]| -> Vec<StatementIr> {
+        list.iter()
+            .map(|s| map_statement(s, symbols, file_to_record_ids))
+            .collect()
+    };
 
     StatementIr {
         stmt_type: stmt.stmt_type.clone(),
@@ -655,10 +549,23 @@ fn map_statement(
         remainder: stmt.details.remainder.clone(),
         expression: stmt.details.expression.clone(),
         into: stmt.details.into.clone(),
+        key: stmt.details.key.clone(),
         file: stmt.details.file.clone(),
+        record: stmt.details.record.clone(),
         program: stmt.details.program.clone(),
         giving: stmt.details.giving.clone(),
         using_parameters: stmt.details.using_parameters.clone(),
+        call_arguments,
+        alter_targets: if stmt.stmt_type == "ALTER" {
+            stmt.details
+                .expr_calls
+                .procedure_calls
+                .iter()
+                .map(|p| p.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        },
         is_inline: stmt.details.is_inline,
         is_corresponding: stmt.details.is_corresponding,
         corresponding_text: stmt.details.corresponding_text.clone(),
@@ -667,604 +574,179 @@ fn map_statement(
         raw_text: stmt.raw_text.clone(),
         source_field_ids,
         target_field_ids,
-        unresolved_fallback_count,
-        asg_call_delta,
+        asg_calls,
         condition88_names,
         literal_values,
         ref_modifications,
-        then_statements: stmt
-            .details
-            .then_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
-        else_statements: stmt
-            .details
-            .else_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
-        nested_statements: stmt
-            .details
-            .nested_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
+        then_statements: map_list(&stmt.details.then_statements),
+        else_statements: map_list(&stmt.details.else_statements),
+        nested_statements: map_list(&stmt.details.nested_statements),
         when_branches: stmt
             .details
             .when_branches
             .iter()
-            .map(|b| {
-                (
-                    b.conditions.clone(),
-                    b.statements
-                        .iter()
-                        .map(|s| map_statement(s, name_to_id, cond88_by_name))
-                        .collect(),
-                )
-            })
+            .map(|b| (b.conditions.clone(), map_list(&b.statements)))
             .collect(),
-        when_other_statements: stmt
+        search_when_branches: stmt
             .details
-            .when_other_statements
+            .search_when_branches
             .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
+            .map(|b| (b.condition.clone(), map_list(&b.statements)))
             .collect(),
-        invalid_key_statements: stmt
-            .details
-            .invalid_key_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
-        not_invalid_key_statements: stmt
-            .details
-            .not_invalid_key_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
-        on_exception_statements: stmt
-            .details
-            .on_exception_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
-        not_on_exception_statements: stmt
-            .details
-            .not_on_exception_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
-        at_end_statements: stmt
-            .details
-            .at_end_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
-        not_at_end_statements: stmt
-            .details
-            .not_at_end_statements
-            .iter()
-            .map(|s| map_statement(s, name_to_id, cond88_by_name))
-            .collect(),
+        when_other_statements: map_list(&stmt.details.when_other_statements),
+        invalid_key_statements: map_list(&stmt.details.invalid_key_statements),
+        not_invalid_key_statements: map_list(&stmt.details.not_invalid_key_statements),
+        on_exception_statements: map_list(&stmt.details.on_exception_statements),
+        not_on_exception_statements: map_list(&stmt.details.not_on_exception_statements),
+        at_end_statements: map_list(&stmt.details.at_end_statements),
+        not_at_end_statements: map_list(&stmt.details.not_at_end_statements),
+        on_size_error_statements: map_list(&stmt.details.on_size_error_statements),
+        not_on_size_error_statements: map_list(&stmt.details.not_on_size_error_statements),
+        on_overflow_statements: map_list(&stmt.details.on_overflow_statements),
+        not_on_overflow_statements: map_list(&stmt.details.not_on_overflow_statements),
         location: stmt.location.clone(),
     }
 }
 
-fn resolve_id(expr: &str, name_to_id: &HashMap<String, String>) -> Option<String> {
-    let words: Vec<&str> = expr.split_whitespace().collect();
-    if words.len() >= 3
-        && words
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .all(|w| w.eq_ignore_ascii_case("OF") || w.eq_ignore_ascii_case("IN"))
-    {
-        let mut chain: Vec<&str> = words.iter().step_by(2).copied().collect();
-        chain.reverse();
-        let qualified = chain.join(".").to_ascii_uppercase();
-        if let Some(id) = name_to_id.get(&qualified) {
-            return Some(id.clone());
-        }
-        let suffix = format!(".{qualified}");
-        let mut matches = name_to_id
-            .iter()
-            .filter(|(k, _)| k.ends_with(&suffix))
-            .map(|(_, v)| v);
-        if let Some(first) = matches.next() {
-            if matches.next().is_none() {
-                return Some(first.clone());
-            }
-        }
+fn push_unique(vec: &mut Vec<String>, val: String) {
+    if !vec.contains(&val) {
+        vec.push(val);
     }
-    let clean = expr.trim().to_ascii_uppercase();
-    name_to_id.get(&clean).cloned()
 }
 
-fn strip_quoted_literals(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let q = bytes[i];
-        if q == b'\'' || q == b'"' {
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == q {
-                    if i + 1 < bytes.len() && bytes[i + 1] == q {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            out.push(' ');
-        } else {
-            let ch = text[i..].chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
+fn resolve_typed_role_expr(
+    role: &TypedRoleExpr,
+    is_target: bool,
+    symbols: &SymbolTable,
+    source_field_ids: &mut Vec<String>,
+    target_field_ids: &mut Vec<String>,
+    cond88_names: &mut Vec<String>,
+    literal_values: &mut Vec<String>,
+) -> usize {
+    let mut asg_calls = 0usize;
+    for dc in &role.calls.data_calls {
+        if dc.in_function && !role.include_function_calls {
+            continue;
         }
-    }
-    out
-}
-
-fn add_resolved_field_ids_ununique(
-    text: &str,
-    name_to_id: &HashMap<String, String>,
-    cond88_by_name: &HashMap<String, (String, String, Vec<String>)>,
-    out: &mut Vec<String>,
-    cond88_out: &mut Vec<String>,
-    literals_out: &mut Vec<String>,
-) -> usize {
-    add_resolved_field_ids_impl(
-        text,
-        name_to_id,
-        cond88_by_name,
-        out,
-        None,
-        cond88_out,
-        literals_out,
-        true,
-        false,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn add_resolved_field_ids(
-    text: &str,
-    name_to_id: &HashMap<String, String>,
-    cond88_by_name: &HashMap<String, (String, String, Vec<String>)>,
-    out: &mut Vec<String>,
-    subscript_out: Option<&mut Vec<String>>,
-    cond88_out: &mut Vec<String>,
-    literals_out: &mut Vec<String>,
-    include_chain_qualifiers: bool,
-) -> usize {
-    add_resolved_field_ids_impl(
-        text,
-        name_to_id,
-        cond88_by_name,
-        out,
-        subscript_out,
-        cond88_out,
-        literals_out,
-        include_chain_qualifiers,
-        true,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn add_resolved_field_ids_impl(
-    text: &str,
-    name_to_id: &HashMap<String, String>,
-    cond88_by_name: &HashMap<String, (String, String, Vec<String>)>,
-    out: &mut Vec<String>,
-    mut subscript_out: Option<&mut Vec<String>>,
-    cond88_out: &mut Vec<String>,
-    literals_out: &mut Vec<String>,
-    include_chain_qualifiers: bool,
-    dedup: bool,
-    include_88: bool,
-) -> usize {
-    let stripped = strip_function_calls(&strip_quoted_literals(text));
-    let mut fallback_count = 0usize;
-    let mut seen: HashSet<String> = out.iter().cloned().collect();
-    // 1. Resolve qualified chains `<name> (OF|IN <qual>)+` first
-    let words: Vec<&str> = stripped.split_whitespace().collect();
-    let mut skip_indices = HashSet::new();
-    let mut i = 0;
-    while i < words.len() {
-        if i + 2 < words.len()
-            && (words[i + 1].eq_ignore_ascii_case("OF") || words[i + 1].eq_ignore_ascii_case("IN"))
-        {
-            let mut chain = vec![words[i]];
-            skip_indices.insert(i);
-            let mut j = i + 1;
-            while j + 1 < words.len()
-                && (words[j].eq_ignore_ascii_case("OF") || words[j].eq_ignore_ascii_case("IN"))
-            {
-                skip_indices.insert(j);
-                skip_indices.insert(j + 1);
-                chain.push(words[j + 1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_'));
-                j += 2;
-            }
-            let head_upper = chain[0].to_ascii_uppercase();
-            if let Some((cname, parent_id, vals)) = cond88_by_name.get(&head_upper) {
-                if !cond88_out.contains(cname) {
-                    cond88_out.push(cname.clone());
-                }
-                if include_88 && (!dedup || seen.insert(parent_id.clone())) {
-                    out.push(parent_id.clone());
-                }
-                for v in vals {
-                    if !literals_out.contains(v) {
-                        literals_out.push(v.clone());
-                    }
-                }
-                if include_chain_qualifiers {
-                    for q in &chain[1..] {
-                        if let Some(qid) = name_to_id.get(&q.to_ascii_uppercase()) {
-                            if !dedup || seen.insert(qid.clone()) {
-                                out.push(qid.clone());
-                            }
-                        }
-                    }
-                }
+        let mut chain = Vec::with_capacity(1 + dc.qualifiers.len());
+        chain.push(dc.base_name.as_str());
+        for q in &dc.qualifiers {
+            chain.push(q.as_str());
+        }
+        if let Some(resolved) = symbols.resolve(&chain) {
+            let into_target = is_target && !dc.in_subscript;
+            let dest = if into_target {
+                &mut *target_field_ids
             } else {
-                let expr = chain.join(" OF ");
-                if let Some(id) = resolve_id(&expr, name_to_id) {
-                    if !dedup || seen.insert(id.clone()) {
-                        out.push(id);
-                    }
-                    let followed_by_refmod = !dedup
-                        && words
-                            .get(j)
-                            .is_some_and(|w| w.starts_with('(') && w.contains(':'));
-                    if chain.len() >= 3 || followed_by_refmod {
-                        fallback_count += 1;
-                    }
-                } else if let Some(id) = name_to_id.get(&head_upper) {
-                    if !dedup || seen.insert(id.clone()) {
-                        out.push(id.clone());
-                        fallback_count += 1;
-                    }
-                }
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-
-    let mut skip_next_func = false;
-    for (idx, word) in words.iter().enumerate() {
-        if skip_indices.contains(&idx) {
-            continue;
-        }
-        if skip_next_func {
-            skip_next_func = false;
-            continue;
-        }
-        if word.eq_ignore_ascii_case("FUNCTION") {
-            skip_next_func = true;
-            continue;
-        }
-        let mut ordered_tokens: Vec<(&str, bool)> = Vec::new();
-        if let (Some(open), Some(close)) = (word.find('('), word.rfind(')')) {
-            if open < close {
-                let inner = &word[open + 1..close];
-                let base = &word[..open];
-                let tail = &word[close + 1..];
-                for t in inner.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
-                    if !t.is_empty() {
-                        ordered_tokens.push((t, true));
-                    }
-                }
-                for t in base.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
-                    if !t.is_empty() {
-                        ordered_tokens.push((t, false));
-                    }
-                }
-                for t in tail.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
-                    if !t.is_empty() {
-                        ordered_tokens.push((t, false));
-                    }
-                }
-            }
-        }
-        if ordered_tokens.is_empty() {
-            for t in word.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
-                if !t.is_empty() {
-                    ordered_tokens.push((t, false));
-                }
-            }
-        }
-        for (token, is_subscript) in ordered_tokens {
-            let upper = token.to_ascii_uppercase();
-            if FIGURATIVE_LITERALS.contains(&upper.as_str()) {
-                continue;
-            }
-            if is_subscript {
-                if let Some(sub_vec) = subscript_out.as_deref_mut() {
-                    if let Some(id) = name_to_id.get(&upper) {
-                        if !sub_vec.contains(id) {
-                            sub_vec.push(id.clone());
-                        }
-                    }
-                    continue;
-                }
-            }
-            if let Some((cname, parent_id, vals)) = cond88_by_name.get(&upper) {
-                if !cond88_out.contains(cname) {
-                    cond88_out.push(cname.clone());
-                }
-                if include_88 && (!dedup || seen.insert(parent_id.clone())) {
-                    out.push(parent_id.clone());
-                }
-                for v in vals {
-                    if !literals_out.contains(v) {
-                        literals_out.push(v.clone());
-                    }
-                }
-            } else if let Some(id) = name_to_id.get(&upper) {
-                if !dedup || seen.insert(id.clone()) {
-                    out.push(id.clone());
-                }
-            }
-        }
-    }
-    fallback_count
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LiteralMode {
-    Trimmed,
-    KeepBoth,
-    UntrimmedOnly,
-}
-
-fn count_length_of_calls(text: &str, name_to_id: &HashMap<String, String>) -> usize {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let mut count = 0usize;
-    let mut i = 0usize;
-    while i + 2 < words.len() {
-        if words[i].eq_ignore_ascii_case("LENGTH") && words[i + 1].eq_ignore_ascii_case("OF") {
-            let target = words[i + 2]
-                .trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-                .to_ascii_uppercase();
-            if name_to_id.contains_key(&target) {
-                count += 1;
-            }
-            i += 3;
-            continue;
-        }
-        i += 1;
-    }
-    count
-}
-
-fn strip_function_calls(text: &str) -> String {
-    let upper = text.to_ascii_uppercase();
-    let bytes = upper.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let is_word_start = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'-' && bytes[i - 1] != b'_');
-        if is_word_start && upper[i..].starts_with("FUNCTION") {
-            let after_kw = i + 8;
-            if after_kw < bytes.len() && bytes[after_kw].is_ascii_whitespace() {
-                let mut j = after_kw;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_') {
-                    j += 1;
-                }
-                let mut k = j;
-                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                    k += 1;
-                }
-                if k < bytes.len() && bytes[k] == b'(' {
-                    let mut depth = 0usize;
-                    while k < bytes.len() {
-                        if bytes[k] == b'(' {
-                            depth += 1;
-                        } else if bytes[k] == b')' {
-                            depth -= 1;
-                            if depth == 0 {
-                                k += 1;
-                                break;
-                            }
-                        }
-                        k += 1;
-                    }
-                    out.push(' ');
-                    i = k;
-                    continue;
-                }
-                out.push(' ');
-                i = j;
-                continue;
-            }
-        }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn extract_literals(text: &str, out: &mut Vec<String>, mode: LiteralMode) {
-    let cleaned = strip_function_calls(text);
-    let text = cleaned.as_str();
-    let bytes = text.as_bytes();
-    let mut pass2_paren_tokens: Vec<String> = Vec::new();
-    let mut scan_unquoted = |slice: &str, out: &mut Vec<String>| {
-        for tok in slice.split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '+' && c != '-' && c != '_' && c != '(' && c != ')' && c != ':') {
-            let t = tok.trim();
-            if t.is_empty() {
-                continue;
-            }
-            let up = t.to_ascii_uppercase();
-            if (up.starts_with("DFHRESP(") || up.starts_with("DFHVALUE(")) && up.ends_with(')') {
-                if !out.iter().any(|v| v == &up) {
-                    out.push(up);
-                }
-                continue;
-            }
-            let inner_t = if t.starts_with('(') || (t.ends_with(')') && !t.contains('(')) {
-                t.trim_matches(|c| c == '(' || c == ')')
-            } else {
-                t
+                &mut *source_field_ids
             };
-            let inner_up = inner_t.to_ascii_uppercase();
-            if !inner_t.is_empty() && FIGURATIVE_LITERALS.contains(&inner_up.as_str()) {
-                if !out.iter().any(|v| v == &inner_up) {
-                    out.push(inner_up);
-                }
-            } else if !inner_t.is_empty() && is_numeric_literal(inner_t) {
-                if !out.iter().any(|v| v == inner_t) {
-                    out.push(inner_t.to_owned());
-                }
-            } else if mode == LiteralMode::KeepBoth && (t.contains('(') || t.contains(')')) {
-                pass2_paren_tokens.push(t.to_owned());
-            }
-        }
-    };
-
-    let mut seg_start = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        let q = bytes[i];
-        if q == b'\'' || q == b'"' {
-            if i > seg_start {
-                scan_unquoted(&text[seg_start..i], out);
-            }
-            i += 1;
-            let start = i;
-            while i < bytes.len() {
-                if bytes[i] == q {
-                    if i + 1 < bytes.len() && bytes[i + 1] == q {
-                        i += 2;
-                        continue;
+            if let Some(cname) = &resolved.cond88_name {
+                if role.include_cond88 {
+                    push_unique(cond88_names, cname.clone());
+                    push_unique(dest, resolved.field_id.clone());
+                    for v in &resolved.cond88_values {
+                        push_unique(literal_values, v.clone());
                     }
-                    let raw_lit = text[start..i].replace("''", "'").replace("\"\"", "\"");
-                    let trimmed_lit = raw_lit.trim().to_owned();
-                    if mode == LiteralMode::UntrimmedOnly {
-                        if !out.iter().any(|v| v == &raw_lit) {
-                            out.push(raw_lit);
-                        }
-                    } else {
-                        if !out.iter().any(|v| v == &trimmed_lit) {
-                            out.push(trimmed_lit.clone());
-                        }
-                        if mode == LiteralMode::KeepBoth && raw_lit != trimmed_lit && !out.iter().any(|v| v == &raw_lit) {
-                            out.push(raw_lit);
+                    for q in &dc.qualifiers {
+                        if let Some(qres) = symbols.resolve(&[q.as_str()]) {
+                            push_unique(dest, qres.field_id);
+                            if qres.is_asg_resolved {
+                                asg_calls += 1;
+                            }
                         }
                     }
-                    i += 1;
-                    break;
+                } else {
+                    push_unique(dest, resolved.field_id.clone());
                 }
-                i += 1;
+            } else {
+                push_unique(dest, resolved.field_id.clone());
+                if into_target && role.is_also_source {
+                    push_unique(source_field_ids, resolved.field_id);
+                }
+                if resolved.is_asg_resolved && (!dc.has_ref_mod || dc.qualifiers.is_empty()) {
+                    asg_calls += 1;
+                }
             }
-            seg_start = i;
-        } else {
-            let ch = text[i..].chars().next().unwrap();
-            i += ch.len_utf8();
         }
     }
-    if seg_start < bytes.len() {
-        scan_unquoted(&text[seg_start..], out);
-    }
-    for tok in pass2_paren_tokens {
-        for sub in tok.split(['(', ')', ':']) {
-            let sub = sub.trim();
-            if sub.is_empty() {
+    if role.extract_literals {
+        for pass_subscript in [false, true] {
+            if pass_subscript && !role.include_subscript_literals {
                 continue;
             }
-            let sub_up = sub.to_ascii_uppercase();
-            if FIGURATIVE_LITERALS.contains(&sub_up.as_str()) {
-                if !out.iter().any(|v| v == &sub_up) {
-                    out.push(sub_up);
-                }
-            } else if is_numeric_literal(sub) && !out.iter().any(|v| v == sub) {
-                out.push(sub.to_owned());
-            }
-        }
-    }
-}
-
-fn extract_ref_mods(text: &str, name_to_id: &HashMap<String, String>, out: &mut Vec<Value>) {
-    let stripped = strip_function_calls(&strip_quoted_literals(text));
-    let bytes = stripped.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'(' {
-            if let Some(rel_close) = stripped[i..].find(')') {
-                let inner = &stripped[i + 1..i + rel_close];
-                if !inner.contains('(') {
-                    if let Some((off, len)) = inner.split_once(':') {
-                        let before = stripped[..i].trim_end();
-                        let words: Vec<&str> = before.split_whitespace().collect();
-                        let mut chain_start = words.len().saturating_sub(1);
-                        while chain_start >= 2
-                            && (words[chain_start - 1].eq_ignore_ascii_case("OF")
-                                || words[chain_start - 1].eq_ignore_ascii_case("IN"))
-                        {
-                            chain_start -= 2;
-                        }
-                        let raw_name = words[chain_start..].join(" ");
-                        let clean_name = raw_name
-                            .trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
-                        let name_no_spaces: String = clean_name
-                            .chars()
-                            .filter(|c| !c.is_ascii_whitespace())
-                            .collect();
-                        if !clean_name.is_empty() {
-                            let head_upper = clean_name
-                                .split_whitespace()
-                                .next()
-                                .unwrap_or("")
-                                .to_ascii_uppercase();
-                            let fid = resolve_id(clean_name, name_to_id)
-                                .or_else(|| name_to_id.get(&head_upper).cloned());
-                            let mut obj = Map::new();
-                            if let Some(id) = fid {
-                                obj.insert("fieldId".into(), json!(id));
-                            }
-                            obj.insert("fieldName".into(), json!(name_no_spaces));
-                            obj.insert("offsetExpr".into(), json!(off.trim()));
-                            obj.insert("lengthExpr".into(), json!(len.trim()));
-                            let val = Value::Object(obj);
-                            if !out.contains(&val) {
-                                out.push(val);
-                            }
-                        }
-                    }
-                    i += rel_close + 1;
+            for lit in &role.calls.literals {
+                if lit.in_subscript != pass_subscript {
                     continue;
                 }
+                if lit.in_function && !role.include_function_literals {
+                    continue;
+                }
+                match role.literal_trim {
+                    LiteralTrimMode::Trim => {
+                        let trimmed = lit.unquoted.trim();
+                        if !trimmed.is_empty() || lit.is_quoted {
+                            push_unique(literal_values, trimmed.to_owned());
+                        }
+                    }
+                    LiteralTrimMode::KeepRaw => {
+                        if !lit.unquoted.is_empty() || lit.is_quoted {
+                            push_unique(literal_values, lit.unquoted.clone());
+                        }
+                    }
+                    LiteralTrimMode::KeepBoth => {
+                        let trimmed = lit.unquoted.trim();
+                        if !trimmed.is_empty() || lit.is_quoted {
+                            push_unique(literal_values, trimmed.to_owned());
+                        }
+                        if trimmed != lit.unquoted.as_str()
+                            && (!lit.unquoted.is_empty() || lit.is_quoted)
+                        {
+                            push_unique(literal_values, lit.unquoted.clone());
+                        }
+                    }
+                }
             }
         }
-        i += 1;
     }
+    asg_calls
 }
 
-fn is_numeric_literal(s: &str) -> bool {
-    let s = s.strip_prefix('+').or_else(|| s.strip_prefix('-')).unwrap_or(s);
-    if s.is_empty() {
-        return false;
+fn resolve_call_arg_expr(
+    calls: &ExprCallsAsg,
+    symbols: &SymbolTable,
+    arg_ids: &mut Vec<String>,
+    cond88_names: &mut Vec<String>,
+    literal_values: &mut Vec<String>,
+) -> usize {
+    let mut asg_calls = 0usize;
+    for dc in &calls.data_calls {
+        let mut chain = Vec::with_capacity(1 + dc.qualifiers.len());
+        chain.push(dc.base_name.as_str());
+        for q in &dc.qualifiers {
+            chain.push(q.as_str());
+        }
+        if let Some(resolved) = symbols.resolve(&chain) {
+            if let Some(cname) = &resolved.cond88_name {
+                push_unique(cond88_names, cname.clone());
+                push_unique(arg_ids, resolved.field_id);
+                for v in &resolved.cond88_values {
+                    push_unique(literal_values, v.clone());
+                }
+            } else {
+                push_unique(arg_ids, resolved.field_id);
+                if resolved.is_asg_resolved && (!dc.has_ref_mod || dc.qualifiers.is_empty()) {
+                    asg_calls += 1;
+                }
+            }
+        }
     }
-    if let Some((int_p, dec_p)) = s.split_once('.') {
-        !dec_p.is_empty()
-            && dec_p.bytes().all(|b| b.is_ascii_digit())
-            && int_p.bytes().all(|b| b.is_ascii_digit())
-    } else {
-        s.bytes().all(|b| b.is_ascii_digit())
+    for lit in &calls.literals {
+        let val = lit.unquoted.trim();
+        if !val.is_empty() || lit.is_quoted {
+            push_unique(literal_values, val.to_owned());
+        }
     }
+    asg_calls
 }
 
 impl StatementIr {
@@ -1294,7 +776,10 @@ impl StatementIr {
             map.insert("toTargets".into(), json!(self.to_targets));
         }
         if !self.operands.is_empty()
-            && !matches!(self.stmt_type.as_str(), "SET" | "STRING" | "UNSTRING" | "ADD" | "DIVIDE")
+            && !matches!(
+                self.stmt_type.as_str(),
+                "SET" | "STRING" | "UNSTRING" | "ADD" | "SUBTRACT" | "MULTIPLY" | "DIVIDE" | "INSPECT"
+            )
         {
             if self.stmt_type == "EVALUATE" {
                 map.insert("subjects".into(), json!(self.operands));
@@ -1305,7 +790,7 @@ impl StatementIr {
         if !self.ref_modifications.is_empty() {
             map.insert("refModifications".into(), Value::Array(self.ref_modifications.clone()));
         }
-        if !self.targets.is_empty() {
+        if !self.targets.is_empty() && !matches!(self.stmt_type.as_str(), "INSPECT" | "ACCEPT") {
             map.insert("targets".into(), json!(self.targets));
         }
         if let Some(v) = &self.condition {
@@ -1332,8 +817,14 @@ impl StatementIr {
         if let Some(v) = &self.into {
             map.insert("into".into(), json!(v));
         }
+        if let Some(v) = &self.key {
+            map.insert("key".into(), json!(v));
+        }
         if let Some(v) = &self.file {
             map.insert("file".into(), json!(v));
+        }
+        if let Some(v) = &self.record {
+            map.insert("record".into(), json!(v));
         }
         if let Some(v) = &self.program {
             map.insert("program".into(), json!(v));
@@ -1343,6 +834,9 @@ impl StatementIr {
         }
         if !self.using_parameters.is_empty() && self.stmt_type != "ENTRY" {
             map.insert("usingParameters".into(), json!(self.using_parameters));
+        }
+        if !self.call_arguments.is_empty() {
+            map.insert("callArguments".into(), json!(self.call_arguments));
         }
         if self.is_inline {
             map.insert("isInline".into(), json!(true));
@@ -1371,29 +865,9 @@ impl StatementIr {
         if !self.literal_values.is_empty() {
             map.insert("literalValues".into(), json!(self.literal_values));
         }
-        if !self.then_statements.is_empty() {
-            map.insert(
-                "thenStatements".into(),
-                Value::Array(self.then_statements.iter().map(StatementIr::to_json).collect()),
-            );
-        }
-        if !self.else_statements.is_empty() {
-            map.insert(
-                "elseStatements".into(),
-                Value::Array(self.else_statements.iter().map(StatementIr::to_json).collect()),
-            );
-        }
-        if !self.nested_statements.is_empty() {
-            map.insert(
-                "nestedStatements".into(),
-                Value::Array(
-                    self.nested_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
-        }
+        push_stmt_list(&mut map, "thenStatements", &self.then_statements);
+        push_stmt_list(&mut map, "elseStatements", &self.else_statements);
+        push_stmt_list(&mut map, "nestedStatements", &self.nested_statements);
         if !self.when_branches.is_empty() {
             let branches: Vec<Value> = self
                 .when_branches
@@ -1403,94 +877,302 @@ impl StatementIr {
                     if !conds.is_empty() {
                         m.insert("conditions".into(), json!(conds));
                     }
-                    if !stmts.is_empty() {
-                        m.insert(
-                            "statements".into(),
-                            Value::Array(stmts.iter().map(StatementIr::to_json).collect()),
-                        );
-                    }
+                    push_stmt_list(&mut m, "statements", stmts);
                     Value::Object(m)
                 })
                 .collect();
             map.insert("whenBranches".into(), Value::Array(branches));
         }
-        if !self.when_other_statements.is_empty() {
-            map.insert(
-                "whenOtherStatements".into(),
-                Value::Array(
-                    self.when_other_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
+        push_stmt_list(&mut map, "whenOtherStatements", &self.when_other_statements);
+        if !self.search_when_branches.is_empty() {
+            let branches: Vec<Value> = self
+                .search_when_branches
+                .iter()
+                .map(|(cond, stmts)| {
+                    let mut m = Map::new();
+                    if let Some(c) = cond {
+                        m.insert("condition".into(), json!(c));
+                    }
+                    let stmt_vals: Vec<Value> = stmts.iter().map(StatementIr::to_json).collect();
+                    m.insert("statements".into(), json!(stmt_vals));
+                    Value::Object(m)
+                })
+                .collect();
+            map.insert("searchWhenBranches".into(), json!(branches));
         }
-        if !self.invalid_key_statements.is_empty() {
-            map.insert(
-                "invalidKeyStatements".into(),
-                Value::Array(
-                    self.invalid_key_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
-        }
-        if !self.not_invalid_key_statements.is_empty() {
-            map.insert(
-                "notInvalidKeyStatements".into(),
-                Value::Array(
-                    self.not_invalid_key_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
-        }
-        if !self.on_exception_statements.is_empty() {
-            map.insert(
-                "onExceptionStatements".into(),
-                Value::Array(
-                    self.on_exception_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
-        }
-        if !self.not_on_exception_statements.is_empty() {
-            map.insert(
-                "notOnExceptionStatements".into(),
-                Value::Array(
-                    self.not_on_exception_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
-        }
-        if !self.at_end_statements.is_empty() {
-            map.insert(
-                "atEndStatements".into(),
-                Value::Array(
-                    self.at_end_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
-        }
-        if !self.not_at_end_statements.is_empty() {
-            map.insert(
-                "notAtEndStatements".into(),
-                Value::Array(
-                    self.not_at_end_statements
-                        .iter()
-                        .map(StatementIr::to_json)
-                        .collect(),
-                ),
-            );
-        }
+        push_stmt_list(&mut map, "invalidKeyStatements", &self.invalid_key_statements);
+        push_stmt_list(&mut map, "notInvalidKeyStatements", &self.not_invalid_key_statements);
+        push_stmt_list(&mut map, "onExceptionStatements", &self.on_exception_statements);
+        push_stmt_list(&mut map, "notOnExceptionStatements", &self.not_on_exception_statements);
+        push_stmt_list(&mut map, "atEndStatements", &self.at_end_statements);
+        push_stmt_list(&mut map, "notAtEndStatements", &self.not_at_end_statements);
+        push_stmt_list(&mut map, "onSizeErrorStatements", &self.on_size_error_statements);
+        push_stmt_list(&mut map, "notOnSizeErrorStatements", &self.not_on_size_error_statements);
+        push_stmt_list(&mut map, "onOverflowStatements", &self.on_overflow_statements);
+        push_stmt_list(&mut map, "notOnOverflowStatements", &self.not_on_overflow_statements);
         Value::Object(map)
+    }
+}
+
+fn push_stmt_list(map: &mut Map<String, Value>, key: &str, stmts: &[StatementIr]) {
+    if !stmts.is_empty() {
+        map.insert(
+            key.into(),
+            Value::Array(stmts.iter().map(StatementIr::to_json).collect()),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn extract_test_stmts(src: &str) -> Vec<serde_json::Value> {
+        let params = crate::preprocessor::PreprocessParams {
+            format: crate::SourceFormat::Fixed,
+            directories: &[],
+            extensions: &[],
+            ignore_syntax_errors: false,
+        };
+        let mut active = Vec::new();
+        let (code, source_map) =
+            crate::preprocessor::preprocess_str(src, "TEST.cbl", &params, &mut active)
+                .expect("preprocess_str");
+        let tree = crate::cobol_runner::parse_cobol(&code, false).expect("parse_cobol");
+        let data_asg =
+            crate::asg::data::DataDivisionAsg::build_from_start(&tree, &code, &source_map);
+        let proc_asg = crate::asg::procedure::ProcedureDivisionAsg::build_from_start(
+            &tree,
+            &code,
+            &source_map,
+        );
+        let extracted_data =
+            crate::asg::data_extractor::extract_data_division(&data_asg, "TEST.cbl");
+        let extracted_proc = super::extract_procedure_division(&proc_asg, &extracted_data);
+        extracted_proc.paragraphs[0]["statements"]
+            .as_array()
+            .expect("statements array")
+            .clone()
+    }
+
+    #[test]
+    fn lowers_subtract_multiply_divide_read_and_search_statements() {
+        let cobol = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TESTPROG.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-A PIC 9(4) VALUE 10.
+       01 WS-B PIC 9(4) VALUE 2.
+       01 WS-C PIC 9(4) VALUE 0.
+       01 WS-REM PIC 9(4) VALUE 0.
+       01 WS-EOF PIC X VALUE 'N'.
+       01 WS-TBL.
+          05 WS-ROW OCCURS 5 TIMES INDEXED BY WS-IDX.
+             10 WS-KEY PIC X(4).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           SUBTRACT WS-B FROM WS-A
+           SUBTRACT 1 FROM WS-A GIVING WS-C
+           MULTIPLY WS-B BY WS-A
+           MULTIPLY WS-B BY WS-A GIVING WS-C
+           DIVIDE WS-B INTO WS-A GIVING WS-C REMAINDER WS-REM
+           READ IN-FILE
+               AT END MOVE 'Y' TO WS-EOF
+               NOT AT END MOVE 'N' TO WS-EOF
+           END-READ
+           SEARCH WS-ROW
+               AT END MOVE 'Y' TO WS-EOF
+               WHEN WS-KEY(WS-IDX) = 'ABCD'
+                   MOVE 'N' TO WS-EOF
+           END-SEARCH
+           INSPECT WS-KEY(1) TALLYING WS-A FOR ALL 'A'
+           INSPECT WS-KEY(1) REPLACING ALL 'A' BY 'B'
+           GOBACK.
+"#;
+        let stmts = extract_test_stmts(cobol);
+        assert_eq!(stmts[0]["type"], "SUBTRACT");
+        assert!(stmts[0].get("operands").is_none());
+        assert_eq!(stmts[0]["targets"], serde_json::json!(["WS-A"]));
+        assert!(stmts[0]["sourceFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L5_WS-A")));
+        assert!(stmts[0]["targetFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L5_WS-A")));
+
+        assert_eq!(stmts[1]["type"], "SUBTRACT");
+        assert_eq!(stmts[1]["targets"], serde_json::json!(["WS-C"]));
+        assert!(!stmts[1]["sourceFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L7_WS-C")));
+
+        assert_eq!(stmts[2]["type"], "MULTIPLY");
+        assert!(stmts[2].get("operands").is_none());
+        assert_eq!(stmts[2]["targets"], serde_json::json!(["WS-A"]));
+        assert!(stmts[2]["sourceFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L5_WS-A")));
+
+        assert_eq!(stmts[3]["type"], "MULTIPLY");
+        assert_eq!(stmts[3]["targets"], serde_json::json!(["WS-C"]));
+
+        assert_eq!(stmts[4]["type"], "DIVIDE");
+        assert_eq!(stmts[4]["targets"], serde_json::json!(["WS-C"]));
+        assert!(stmts[4]["targetFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L8_WS-REM")));
+
+        assert_eq!(stmts[5]["type"], "READ");
+        assert_eq!(stmts[5]["atEndStatements"][0]["type"], "MOVE");
+        assert_eq!(stmts[5]["notAtEndStatements"][0]["type"], "MOVE");
+
+        assert_eq!(stmts[6]["type"], "SEARCH");
+        assert_eq!(stmts[6]["atEndStatements"][0]["type"], "MOVE");
+        assert_eq!(
+            stmts[6]["searchWhenBranches"][0]["condition"],
+            "WS-KEY(WS-IDX) = 'ABCD'"
+        );
+        assert_eq!(
+            stmts[6]["searchWhenBranches"][0]["statements"][0]["type"],
+            "MOVE"
+        );
+
+        assert_eq!(stmts[7]["type"], "INSPECT");
+        assert!(stmts[7].get("targets").is_none());
+        assert!(stmts[7]["targetFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L5_WS-A")));
+        assert!(stmts[7]["sourceFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L12_WS-KEY")));
+
+        assert_eq!(stmts[8]["type"], "INSPECT");
+        assert!(stmts[8]["targetFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L12_WS-KEY")));
+    }
+
+    #[test]
+    fn lowers_size_error_overflow_call_unstring_and_sqlims() {
+        let cobol = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CLAUSES.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-A PIC 9(4) VALUE 10.
+       01 WS-B PIC 9(4) VALUE 2.
+       01 WS-RET PIC 9(4) VALUE 0.
+       01 WS-SRC PIC X(20) VALUE 'A,B'.
+       01 WS-OUT1 PIC X(10).
+       01 WS-OUT2 PIC X(10).
+       01 WS-DELIM PIC X(1).
+       01 WS-CNT PIC 9(4).
+       01 WS-PTR PIC 9(4) VALUE 1.
+       01 WS-TALLY PIC 9(4) VALUE 0.
+       01 WS-ERR PIC X VALUE 'N'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           ADD WS-A TO WS-B
+               ON SIZE ERROR MOVE 'Y' TO WS-ERR
+               NOT ON SIZE ERROR MOVE 'N' TO WS-ERR
+           END-ADD
+           CALL 'SUBPGM' USING WS-A RETURNING WS-RET
+               ON OVERFLOW MOVE 'Y' TO WS-ERR
+           END-CALL
+           STRING WS-OUT1 DELIMITED BY SIZE INTO WS-SRC
+               ON OVERFLOW MOVE 'Y' TO WS-ERR
+               NOT ON OVERFLOW MOVE 'N' TO WS-ERR
+           END-STRING
+           UNSTRING WS-SRC DELIMITED BY ','
+               INTO WS-OUT1 DELIMITER IN WS-DELIM COUNT IN WS-CNT
+                    WS-OUT2
+               WITH POINTER WS-PTR
+               TALLYING IN WS-TALLY
+               ON OVERFLOW MOVE 'Y' TO WS-ERR
+           END-UNSTRING
+           EXEC SQLIMS
+               GU PCB(1)
+           END-EXEC
+           GOBACK.
+"#;
+        let stmts = extract_test_stmts(cobol);
+        assert_eq!(stmts[0]["type"], "ADD");
+        assert_eq!(stmts[0]["onSizeErrorStatements"][0]["type"], "MOVE");
+        assert_eq!(stmts[0]["notOnSizeErrorStatements"][0]["type"], "MOVE");
+
+        assert_eq!(stmts[1]["type"], "CALL");
+        assert_eq!(stmts[1]["giving"], "WS-RET");
+        assert!(stmts[1]["targetFieldIds"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("WS_L7_WS-RET")));
+        assert_eq!(stmts[1]["onOverflowStatements"][0]["type"], "MOVE");
+
+        assert_eq!(stmts[2]["type"], "STRING");
+        assert_eq!(stmts[2]["onOverflowStatements"][0]["type"], "MOVE");
+        assert_eq!(stmts[2]["notOnOverflowStatements"][0]["type"], "MOVE");
+
+        assert_eq!(stmts[3]["type"], "UNSTRING");
+        assert_eq!(stmts[3]["targets"], serde_json::json!(["WS-OUT1", "WS-OUT2"]));
+        let unstr_targets = stmts[3]["targetFieldIds"].as_array().unwrap();
+        for expected in [
+            "WS_L9_WS-OUT1",
+            "WS_L10_WS-OUT2",
+            "WS_L11_WS-DELIM",
+            "WS_L12_WS-CNT",
+            "WS_L13_WS-PTR",
+            "WS_L14_WS-TALLY",
+        ] {
+            assert!(
+                unstr_targets.contains(&serde_json::json!(expected)),
+                "missing {expected} in {unstr_targets:?}"
+            );
+        }
+        assert_eq!(stmts[3]["onOverflowStatements"][0]["type"], "MOVE");
+
+        assert_eq!(stmts[4]["type"], "EXEC_SQLIMS");
+        assert_eq!(stmts[4]["subsystem"], "SQLIMS");
+        assert!(stmts[4]["rawPayload"]
+            .as_str()
+            .unwrap()
+            .contains("GU PCB(1)"));
+    }
+
+    #[test]
+    fn lowers_write_rewrite_and_generic_statement_types() {
+        let cobol = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. IOGENERIC.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 WS-REC PIC X(10).
+       01 WS-IN PIC X(10).
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           WRITE WS-REC FROM WS-IN AFTER ADVANCING 1 LINES
+           REWRITE WS-REC FROM WS-IN
+           ENABLE INPUT WS-IN WITH KEY WS-REC
+           GOBACK.
+"#;
+        let stmts = extract_test_stmts(cobol);
+        assert_eq!(stmts[0]["type"], "WRITE");
+        assert_eq!(stmts[0]["record"], "WS-REC");
+        assert_eq!(stmts[0]["fromExpr"], "WS-IN");
+        assert!(stmts[0].get("expression").is_none());
+        assert!(stmts[0].get("file").is_none());
+        assert_eq!(stmts[0]["targetFieldIds"], serde_json::json!(["WS_L5_WS-REC"]));
+        assert_eq!(stmts[0]["sourceFieldIds"], serde_json::json!(["WS_L6_WS-IN"]));
+
+        assert_eq!(stmts[1]["type"], "REWRITE");
+        assert_eq!(stmts[1]["record"], "WS-REC");
+        assert_eq!(stmts[1]["fromExpr"], "WS-IN");
+        assert_eq!(stmts[1]["targetFieldIds"], serde_json::json!(["WS_L5_WS-REC"]));
+        assert_eq!(stmts[1]["sourceFieldIds"], serde_json::json!(["WS_L6_WS-IN"]));
+
+        assert_eq!(stmts[2]["type"], "ENABLE");
     }
 }

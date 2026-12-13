@@ -1,9 +1,12 @@
+pub mod auditor;
 pub mod data;
 pub mod data_extractor;
 pub mod environment;
+pub mod expr;
 pub mod procedure;
 pub mod procedure_extractor;
 pub mod statement_asg;
+pub mod symbols;
 
 use crate::preprocessor::SourceMap;
 use antlr4rust::{parser_rule_context::ParserRuleContext, token::Token};

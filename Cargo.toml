@@ -1,3 +1,6 @@
+[workspace]
+members = ["crates/cobol-grammar"]
+
 [package]
 name = "cobolscope-parser"
 version = "0.1.0"
@@ -6,5 +9,6 @@ publish = false
 
 [dependencies]
 antlr4rust = "=0.6.0"
+cobol-grammar = { path = "crates/cobol-grammar" }
 serde_json = "1"
 serde = "1"

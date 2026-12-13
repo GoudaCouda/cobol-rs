@@ -465,6 +465,43 @@ impl<'a> DocumentListener<'a> {
         self.active_files.pop();
         result
     }
+
+    fn emit_included_content(
+        &mut self,
+        content: &str,
+        child_map: &SourceMap,
+        include_path: &Path,
+        orig_stop_line: usize,
+    ) {
+        if self.contexts.len() == 1 {
+            let prep_child_start = self.ctx_mut().line_count;
+            let child_lines = if content.is_empty() {
+                0
+            } else {
+                1 + content.bytes().filter(|&b| b == b'\n').count()
+            };
+            if !child_map.entries.is_empty() {
+                self.source_map.splice_child(prep_child_start, child_map);
+            } else if child_lines > 0 {
+                let name = include_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                self.source_map.add_entry(
+                    prep_child_start,
+                    prep_child_start + child_lines - 1,
+                    name,
+                    1,
+                    child_lines,
+                );
+            }
+            self.ctx_mut().write(content);
+            self.prep_chunk_start = prep_child_start + child_lines;
+            self.orig_chunk_start = orig_stop_line + 1;
+        } else {
+            self.ctx_mut().write(content);
+        }
+    }
 }
 
 fn suffix_end_exec(line: &str) -> String {
@@ -789,33 +826,14 @@ impl<'a, 'input> CobolPreprocessorListener<'input> for DocumentListener<'a> {
                                     self.line_map,
                                 );
                             }
-                            let child_lines = if include_content.is_empty() {
-                                0
-                            } else {
-                                1 + include_content.bytes().filter(|&b| b == b'\n').count()
-                            };
-                            if !child_map.entries.is_empty() {
-                                self.source_map.splice_child(prep_child_start, &child_map);
-                            } else if child_lines > 0 {
-                                let name = include_path
-                                    .file_name()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("");
-                                self.source_map.add_entry(
-                                    prep_child_start,
-                                    prep_child_start + child_lines - 1,
-                                    name,
-                                    1,
-                                    child_lines,
-                                );
-                            }
-                            self.ctx_mut().write(&include_content);
-                            self.prep_chunk_start = prep_child_start + child_lines;
-                            let orig_copy_stop = ctx.stop().get_line() as usize;
-                            self.orig_chunk_start = orig_copy_stop + 1;
-                        } else {
-                            self.ctx_mut().write(&include_content);
                         }
+                        let orig_copy_stop = ctx.stop().get_line() as usize;
+                        self.emit_included_content(
+                            &include_content,
+                            &child_map,
+                            &include_path,
+                            orig_copy_stop,
+                        );
                         return;
                     }
                     Err(err) => {
@@ -904,35 +922,8 @@ impl<'a, 'input> CobolPreprocessorListener<'input> for DocumentListener<'a> {
         self.ctx_mut().apply_replacements();
         let content = self.pop().output;
 
-        if self.contexts.len() == 1 {
-            let prep_child_start = self.ctx_mut().line_count;
-            let child_lines = if content.is_empty() {
-                0
-            } else {
-                1 + content.bytes().filter(|&b| b == b'\n').count()
-            };
-            if !child_map.entries.is_empty() {
-                self.source_map.splice_child(prep_child_start, &child_map);
-            } else if child_lines > 0 {
-                let name = copy_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                self.source_map.add_entry(
-                    prep_child_start,
-                    prep_child_start + child_lines - 1,
-                    name,
-                    1,
-                    child_lines,
-                );
-            }
-            self.ctx_mut().write(&content);
-            self.prep_chunk_start = prep_child_start + child_lines;
-            let orig_copy_stop = ctx.stop().get_line() as usize;
-            self.orig_chunk_start = orig_copy_stop + 1;
-        } else {
-            self.ctx_mut().write(&content);
-        }
+        let orig_copy_stop = ctx.stop().get_line() as usize;
+        self.emit_included_content(&content, &child_map, &copy_path, orig_copy_stop);
     }
 
     fn exit_startRule(&mut self, _ctx: &StartRuleContext<'input>) {
@@ -950,6 +941,50 @@ impl<'a, 'input> CobolPreprocessorListener<'input> for DocumentListener<'a> {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::preprocessor::{preprocess_str, PreprocessParams};
+    use crate::SourceFormat;
+
+    #[test]
+    fn preprocess_handles_compiler_listing_replace_and_sqlca_directives() {
+        let cobol = r#"       CBL LIST,MAP
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. PREPDIR.
+       EJECT
+       SKIP1
+       TITLE 'TEST LISTING'
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+           EXEC SQL INCLUDE SQLCA END-EXEC.
+       REPLACE ==:TAG:== BY ==WS-VALUE==.
+       01 :TAG: PIC X(4) VALUE 'OK'.
+       REPLACE OFF.
+       01 WS-KEEP PIC X(4) VALUE 'NO'.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           DISPLAY WS-VALUE
+           GOBACK.
+"#;
+        let params = PreprocessParams {
+            format: SourceFormat::Fixed,
+            directories: &[],
+            extensions: &[],
+            ignore_syntax_errors: false,
+        };
+        let mut active = Vec::new();
+        let (code, _source_map) =
+            preprocess_str(cobol, "PREPDIR.cbl", &params, &mut active).expect("preprocess_str");
+
+        assert!(code.contains("01 WS-VALUE PIC X(4) VALUE 'OK'."));
+        assert!(!code.contains(":TAG:"));
+        assert!(code.contains("01 WS-KEEP PIC X(4) VALUE 'NO'."));
+        assert!(code.contains("*>EXECSQL"));
+        assert!(!code.contains("EJECT"));
+        assert!(!code.contains("SKIP1"));
     }
 }
 

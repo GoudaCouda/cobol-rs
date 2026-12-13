@@ -1,7 +1,8 @@
 use super::{clean_context_text, SourceLocation};
 use crate::{
     grammar::cobolparser::{
-        CompilationUnitContextAttrs, DataDescriptionEntryContext,
+        CommunicationSectionContextAttrs, CompilationUnitContextAttrs,
+        DataBaseSectionContextAttrs, DataDescriptionEntryContext,
         DataDescriptionEntryContextAttrs, DataDescriptionEntryExecSqlContext,
         DataDescriptionEntryFormat1Context, DataDescriptionEntryFormat1ContextAttrs,
         DataDescriptionEntryFormat2Context, DataDescriptionEntryFormat2ContextAttrs,
@@ -14,8 +15,10 @@ use crate::{
         DataUsageClauseContext, DataUsageClauseContextAttrs, DataValueClauseContextAttrs,
         DataValueIntervalContextAttrs, FileDescriptionEntryContextAttrs, FileSectionContextAttrs,
         LinkageSectionContextAttrs, LocalStorageSectionContextAttrs, ProgramUnitContextAttrs,
-        QualifiedDataNameContextAttrs, QualifiedDataNameFormat1ContextAttrs, StartRuleContext,
-        StartRuleContextAttrs, WorkingStorageSectionContextAttrs,
+        QualifiedDataNameContextAttrs, QualifiedDataNameFormat1ContextAttrs,
+        ReportDescriptionContextAttrs, ReportSectionContextAttrs, ScreenDescriptionEntryContextAttrs,
+        ScreenSectionContextAttrs, StartRuleContext, StartRuleContextAttrs,
+        WorkingStorageSectionContextAttrs,
     },
     preprocessor::SourceMap,
 };
@@ -30,7 +33,32 @@ pub struct DataDivisionAsg {
     pub working_storage_roots: Vec<DataEntryId>,
     pub linkage_roots: Vec<DataEntryId>,
     pub local_storage_roots: Vec<DataEntryId>,
+    pub communication_roots: Vec<DataEntryId>,
+    pub communication_descriptions: Vec<SectionEntryAsg>,
+    pub report_descriptions: Vec<ReportDescriptionAsg>,
+    pub screen_entries: Vec<ScreenDescriptionAsg>,
+    pub database_entries: Vec<SectionEntryAsg>,
     pub file_descriptions: Vec<FileDescriptionAsg>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SectionEntryAsg {
+    pub raw_text: String,
+    pub location: SourceLocation,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReportDescriptionAsg {
+    pub header_text: Option<String>,
+    pub location: SourceLocation,
+    pub groups: Vec<SectionEntryAsg>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScreenDescriptionAsg {
+    pub level: Option<u8>,
+    pub raw_text: String,
+    pub location: SourceLocation,
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +196,58 @@ impl DataDivisionAsg {
                 let mut roots =
                     self.populate_container(entries.iter().map(|e| &**e), code, source_map);
                 self.local_storage_roots.append(&mut roots);
+            }
+            if let Some(comm) = sec.communicationSection() {
+                for cd in comm.communicationDescriptionEntry_all() {
+                    self.communication_descriptions.push(SectionEntryAsg {
+                        raw_text: clean_context_text(&*cd, code),
+                        location: SourceLocation::from_ctx(&*cd, source_map),
+                    });
+                }
+                let entries = comm.dataDescriptionEntry_all();
+                let mut roots =
+                    self.populate_container(entries.iter().map(|e| &**e), code, source_map);
+                self.communication_roots.append(&mut roots);
+            }
+            if let Some(rep) = sec.reportSection() {
+                for rd in rep.reportDescription_all() {
+                    let header_text = rd
+                        .reportDescriptionEntry()
+                        .map(|e| clean_context_text(&*e, code));
+                    let groups = rd
+                        .reportGroupDescriptionEntry_all()
+                        .into_iter()
+                        .map(|g| SectionEntryAsg {
+                            raw_text: clean_context_text(&*g, code),
+                            location: SourceLocation::from_ctx(&*g, source_map),
+                        })
+                        .collect();
+                    self.report_descriptions.push(ReportDescriptionAsg {
+                        header_text,
+                        location: SourceLocation::from_ctx(&*rd, source_map),
+                        groups,
+                    });
+                }
+            }
+            if let Some(scr) = sec.screenSection() {
+                for se in scr.screenDescriptionEntry_all() {
+                    let level = se
+                        .INTEGERLITERAL()
+                        .and_then(|t| t.get_text().trim().parse::<u8>().ok());
+                    self.screen_entries.push(ScreenDescriptionAsg {
+                        level,
+                        raw_text: clean_context_text(&*se, code),
+                        location: SourceLocation::from_ctx(&*se, source_map),
+                    });
+                }
+            }
+            if let Some(db) = sec.dataBaseSection() {
+                for entry in db.dataBaseSectionEntry_all() {
+                    self.database_entries.push(SectionEntryAsg {
+                        raw_text: clean_context_text(&*entry, code),
+                        location: SourceLocation::from_ctx(&*entry, source_map),
+                    });
+                }
             }
         }
     }
@@ -451,30 +531,18 @@ fn extract_usage<'input>(ctx: &DataUsageClauseContext<'input>) -> Option<String>
         "BINARY"
     } else if ctx.BIT().is_some() {
         "BIT"
-    } else if ctx.COMP().is_some() {
+    } else if ctx.COMP().is_some() || ctx.COMPUTATIONAL().is_some() {
         "COMP"
-    } else if ctx.COMP_1().is_some() {
+    } else if ctx.COMP_1().is_some() || ctx.COMPUTATIONAL_1().is_some() {
         "COMP_1"
-    } else if ctx.COMP_2().is_some() {
+    } else if ctx.COMP_2().is_some() || ctx.COMPUTATIONAL_2().is_some() {
         "COMP_2"
-    } else if ctx.COMP_3().is_some() {
+    } else if ctx.COMP_3().is_some() || ctx.COMPUTATIONAL_3().is_some() {
         "COMP_3"
-    } else if ctx.COMP_4().is_some() {
+    } else if ctx.COMP_4().is_some() || ctx.COMPUTATIONAL_4().is_some() {
         "COMP_4"
-    } else if ctx.COMP_5().is_some() {
+    } else if ctx.COMP_5().is_some() || ctx.COMPUTATIONAL_5().is_some() {
         "COMP_5"
-    } else if ctx.COMPUTATIONAL().is_some() {
-        "COMPUTATIONAL"
-    } else if ctx.COMPUTATIONAL_1().is_some() {
-        "COMPUTATIONAL_1"
-    } else if ctx.COMPUTATIONAL_2().is_some() {
-        "COMPUTATIONAL_2"
-    } else if ctx.COMPUTATIONAL_3().is_some() {
-        "COMPUTATIONAL_3"
-    } else if ctx.COMPUTATIONAL_4().is_some() {
-        "COMPUTATIONAL_4"
-    } else if ctx.COMPUTATIONAL_5().is_some() {
-        "COMPUTATIONAL_5"
     } else if ctx.CONTROL_POINT().is_some() {
         "CONTROL_POINT"
     } else if ctx.DATE().is_some() {
@@ -621,4 +689,54 @@ pub fn clean_value(raw: &str) -> String {
         return inner.replace("''", "'").replace("\"\"", "\"");
     }
     s.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DataDivisionAsg;
+    use crate::cobol_runner::parse_cobol;
+    use crate::preprocessor::{preprocess_str, PreprocessParams};
+    use crate::SourceFormat;
+
+    #[test]
+    fn lowers_communication_report_screen_and_database_sections() {
+        let cobol = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. DATASECS.
+       DATA DIVISION.
+       COMMUNICATION SECTION.
+       CD IN-COMM FOR INPUT
+          SYMBOLIC QUEUE IS WS-Q.
+       01 WS-COMM-ITEM PIC X(10).
+       REPORT SECTION.
+       RD EMP-RPT
+          PAGE LIMIT IS 60 LINES.
+       01 DET-LINE TYPE IS DETAIL.
+          05 COLUMN 1 PIC X(10) SOURCE WS-COMM-ITEM.
+       SCREEN SECTION.
+       01 MAIN-SCR.
+          05 LINE 1 COLUMN 1 VALUE "HELLO".
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           GOBACK.
+"#;
+        let params = PreprocessParams {
+            format: SourceFormat::Fixed,
+            directories: &[],
+            extensions: &[],
+            ignore_syntax_errors: false,
+        };
+        let mut active = Vec::new();
+        let (code, source_map) =
+            preprocess_str(cobol, "DATASECS.cbl", &params, &mut active).expect("preprocess_str");
+        let tree = parse_cobol(&code, false).expect("parse_cobol");
+        let asg = DataDivisionAsg::build_from_start(&tree, &code, &source_map);
+
+        assert_eq!(asg.communication_descriptions.len(), 1);
+        assert_eq!(asg.communication_roots.len(), 1);
+        assert_eq!(asg.report_descriptions.len(), 1);
+        assert_eq!(asg.report_descriptions[0].groups.len(), 2);
+        assert_eq!(asg.screen_entries.len(), 2);
+        assert_eq!(asg.screen_entries[0].level, Some(1));
+        assert_eq!(asg.screen_entries[1].level, Some(5));
+    }
 }

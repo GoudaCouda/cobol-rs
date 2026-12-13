@@ -16,8 +16,15 @@ pub struct Condition88Ir {
 }
 
 #[derive(Clone, Debug)]
+struct FieldLayoutInfo {
+    id: String,
+    byte_offset: i64,
+    relative_offset: i64,
+    byte_length: i64,
+}
+
+#[derive(Clone, Debug)]
 pub struct DataFieldIr {
-    pub entry_id: DataEntryId,
     pub id: String,
     pub qualified_name: String,
     pub copybook_field_id: Option<String>,
@@ -60,15 +67,6 @@ pub struct SqlBlockIr {
     pub location: SourceLocation,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct DataAudit {
-    pub total_asg_data_entries: usize,
-    pub total_asg_level88_entries: usize,
-    pub asg_variable_names: Vec<String>,
-    pub asg_level88_names: Vec<String>,
-    pub data_calls: usize,
-}
-
 pub struct ExtractedDataDivision {
     pub working_storage: Vec<DataFieldIr>,
     pub linkage: Vec<DataFieldIr>,
@@ -76,10 +74,20 @@ pub struct ExtractedDataDivision {
     pub file_section: Vec<(String, SourceLocation, Vec<DataFieldIr>)>,
     pub sql_declarations: Vec<SqlBlockIr>,
     pub working_storage_bytes: i64,
-    #[allow(dead_code)]
-    pub entry_to_id: HashMap<usize, String>,
     pub name_to_id: HashMap<String, String>,
-    pub audit: DataAudit,
+    pub symbol_table: super::symbols::SymbolTable,
+}
+
+fn sanitize_id_part(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 pub fn extract_data_division(
@@ -87,7 +95,7 @@ pub fn extract_data_division(
     primary_source_file: &str,
 ) -> ExtractedDataDivision {
     let mut sql_declarations = Vec::new();
-    let mut entry_to_id = HashMap::new();
+    let mut symbol_table = super::symbols::SymbolTable::new();
     let mut name_to_id = HashMap::new();
 
     let mut working_storage = map_roots(
@@ -101,7 +109,7 @@ pub fn extract_data_division(
         "WS",
         true,
         primary_source_file,
-        &mut entry_to_id,
+        &mut symbol_table,
         &mut name_to_id,
     );
 
@@ -111,7 +119,7 @@ pub fn extract_data_division(
         "LK",
         false,
         primary_source_file,
-        &mut entry_to_id,
+        &mut symbol_table,
         &mut name_to_id,
     );
 
@@ -126,36 +134,24 @@ pub fn extract_data_division(
         "LS",
         true,
         primary_source_file,
-        &mut entry_to_id,
+        &mut symbol_table,
         &mut name_to_id,
     );
 
     let mut file_section = Vec::new();
     for fd in &asg.file_descriptions {
         let mut records = map_roots(asg, &fd.roots, "FILE_SECTION", &mut sql_declarations);
-        let clean_fd: String = fd
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
+        let clean_fd = sanitize_id_part(&fd.name);
         compute_memory_layout(
             &mut records,
             &format!("FD_{clean_fd}"),
             false,
             primary_source_file,
-            &mut entry_to_id,
+            &mut symbol_table,
             &mut name_to_id,
         );
         file_section.push((fd.name.clone(), fd.location.clone(), records));
     }
-
-    let audit = audit_data_asg(asg);
 
     ExtractedDataDivision {
         working_storage,
@@ -164,88 +160,8 @@ pub fn extract_data_division(
         file_section,
         sql_declarations,
         working_storage_bytes,
-        entry_to_id,
         name_to_id,
-        audit,
-    }
-}
-
-fn audit_data_asg(asg: &DataDivisionAsg) -> DataAudit {
-    let mut audit = DataAudit::default();
-    let mut visited = HashSet::new();
-    for fd in &asg.file_descriptions {
-        for &root_id in &fd.roots {
-            audit_entry_recursive(asg, root_id, &mut audit, &mut visited);
-        }
-    }
-    for &root_id in &asg.working_storage_roots {
-        audit_entry_recursive(asg, root_id, &mut audit, &mut visited);
-    }
-    for &root_id in &asg.linkage_roots {
-        audit_entry_recursive(asg, root_id, &mut audit, &mut visited);
-    }
-    for &root_id in &asg.local_storage_roots {
-        audit_entry_recursive(asg, root_id, &mut audit, &mut visited);
-    }
-    audit
-}
-
-fn audit_entry_recursive(
-    asg: &DataDivisionAsg,
-    id: DataEntryId,
-    audit: &mut DataAudit,
-    visited: &mut HashSet<usize>,
-) {
-    if !visited.insert(id.0) {
-        return;
-    }
-    let entry = &asg.entries[id.0];
-    match &entry.kind {
-        DataEntryKind::ExecSql(_) => (),
-        DataEntryKind::Condition88(_) => {
-            audit.total_asg_level88_entries += 1;
-            if let Some(name) = &entry.name {
-                let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    audit.asg_level88_names.push(trimmed.to_ascii_uppercase());
-                }
-            }
-        }
-        DataEntryKind::Group(g) => {
-            audit.total_asg_data_entries += 1;
-            if let Some(name) = &entry.name {
-                let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    audit.asg_variable_names.push(trimmed.to_ascii_uppercase());
-                }
-            }
-            if g.redefines.is_some() {
-                audit.data_calls += 1;
-            }
-            if let Some(occurs) = &g.occurs {
-                if occurs.depending_on.is_some() {
-                    audit.data_calls += 1;
-                }
-            }
-            for &child_id in &g.children {
-                audit_entry_recursive(asg, child_id, audit, visited);
-            }
-        }
-        DataEntryKind::Rename(r) => {
-            audit.total_asg_data_entries += 1;
-            if let Some(name) = &entry.name {
-                let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    audit.asg_variable_names.push(trimmed.to_ascii_uppercase());
-                }
-            }
-            if r.from.is_some() {
-                audit.data_calls += 1;
-            }
-            if r.thru.is_some() {
-                audit.data_calls += 1;
-            }
-        }
+        symbol_table,
     }
 }
 
@@ -283,7 +199,6 @@ fn map_data_field(
         }
         DataEntryKind::Condition88(_) => None,
         DataEntryKind::Rename(ren) => Some(DataFieldIr {
-            entry_id: id,
             id: String::new(),
             qualified_name: String::new(),
             copybook_field_id: None,
@@ -349,7 +264,6 @@ fn map_data_field(
                 }
             }
             Some(DataFieldIr {
-                entry_id: id,
                 id: String::new(),
                 qualified_name: String::new(),
                 copybook_field_id: None,
@@ -397,20 +311,22 @@ fn compute_memory_layout(
     section_prefix: &str,
     sequential_roots: bool,
     primary_source_file: &str,
-    entry_to_id: &mut HashMap<usize, String>,
+    symbol_table: &mut super::symbols::SymbolTable,
     name_to_id: &mut HashMap<String, String>,
 ) -> i64 {
     let mut allocated_ids = HashSet::new();
-    let mut name_info: HashMap<String, (String, i64, i64, i64)> = HashMap::new();
+    let mut name_info: HashMap<String, FieldLayoutInfo> = HashMap::new();
+    let mut ancestors = Vec::new();
 
     for root in roots.iter_mut() {
         build_paths_and_lengths(
             root,
             section_prefix,
             None,
+            &mut ancestors,
             primary_source_file,
             &mut allocated_ids,
-            entry_to_id,
+            symbol_table,
             name_to_id,
         );
     }
@@ -423,8 +339,10 @@ fn compute_memory_layout(
         let mut root_base_offset: i64 = 0;
         if let Some(target_name) = roots[i].redefines.clone() {
             if let Some(target_offset) =
-                find_preceding_sibling_offset(&roots[..i], &target_name)
-                    .or_else(|| resolve_from_name_info(&roots[i], &target_name, &name_info).map(|v| v.1))
+                find_preceding_sibling_offset(&roots[..i], &target_name).or_else(|| {
+                    resolve_from_name_info(&roots[i], &target_name, &name_info)
+                        .map(|v| v.byte_offset)
+                })
             {
                 root_base_offset = target_offset;
             }
@@ -465,8 +383,8 @@ fn find_preceding_sibling_offset(preceding: &[DataFieldIr], target_name: &str) -
 fn resolve_from_name_info(
     field: &DataFieldIr,
     target_name: &str,
-    name_info: &HashMap<String, (String, i64, i64, i64)>,
-) -> Option<(String, i64, i64, i64)> {
+    name_info: &HashMap<String, FieldLayoutInfo>,
+) -> Option<FieldLayoutInfo> {
     let q_target = if let Some(dot) = field.qualified_name.rfind('.') {
         format!("{}.{target_name}", &field.qualified_name[..dot])
     } else {
@@ -478,13 +396,15 @@ fn resolve_from_name_info(
         .cloned()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_paths_and_lengths(
     field: &mut DataFieldIr,
     section_prefix: &str,
     parent_path: Option<&str>,
+    ancestors: &mut Vec<String>,
     primary_source_file: &str,
     allocated_ids: &mut HashSet<String>,
-    entry_to_id: &mut HashMap<usize, String>,
+    symbol_table: &mut super::symbols::SymbolTable,
     name_to_id: &mut HashMap<String, String>,
 ) {
     let path = match parent_path {
@@ -494,17 +414,7 @@ fn build_paths_and_lengths(
     field.qualified_name = path.clone();
 
     let line = field.location.start_line;
-    let clean_name: String = field
-        .name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let clean_name = sanitize_id_part(&field.name);
     let base_id = format!("{section_prefix}_L{line}_{clean_name}");
     let id = if allocated_ids.contains(&base_id) {
         let mut occurrence = 2;
@@ -537,29 +447,26 @@ fn build_paths_and_lengths(
         }
     }
 
-    entry_to_id.insert(field.entry_id.0, id.clone());
     if !field.is_filler {
         name_to_id
             .entry(field.name.to_ascii_uppercase())
             .or_insert_with(|| id.clone());
         name_to_id.insert(path.to_ascii_uppercase(), id.clone());
+        symbol_table.insert_field(id.clone(), &field.name, ancestors, &path);
+    }
+    for idx_name in &field.indexed_by {
+        symbol_table.insert_index(
+            id.clone(),
+            idx_name,
+            ancestors,
+            &format!("{path}.{idx_name}"),
+        );
     }
 
+    ancestors.push(field.name.clone());
     for c88 in &mut field.conditions88 {
         c88.parent_field_id = id.clone();
-        let clean_c88: String = c88
-            .name
-            .as_deref()
-            .unwrap_or("COND")
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
+        let clean_c88 = sanitize_id_part(c88.name.as_deref().unwrap_or("COND"));
         c88.id = format!("{id}_88_{clean_c88}");
         if let Some(cname) = &c88.name {
             let trimmed = cname.trim();
@@ -567,12 +474,21 @@ fn build_paths_and_lengths(
                 name_to_id
                     .entry(trimmed.to_ascii_uppercase())
                     .or_insert_with(|| id.clone());
-                name_to_id.insert(format!("{path}.{trimmed}").to_ascii_uppercase(), id.clone());
+                let c88_path = format!("{path}.{trimmed}");
+                name_to_id.insert(c88_path.to_ascii_uppercase(), id.clone());
+                symbol_table.insert_cond88(
+                    id.clone(),
+                    trimmed,
+                    c88.values.clone(),
+                    ancestors,
+                    &c88_path,
+                );
             }
         }
     }
 
     if is_renames(field) {
+        ancestors.pop();
         field.element_byte_length = 0;
         field.byte_length = 0;
         field.logical_type = "Renames Alias".to_owned();
@@ -597,9 +513,10 @@ fn build_paths_and_lengths(
                 child,
                 section_prefix,
                 Some(&path),
+                ancestors,
                 primary_source_file,
                 allocated_ids,
-                entry_to_id,
+                symbol_table,
                 name_to_id,
             );
             if child.redefines.is_none() && !is_renames(child) {
@@ -610,22 +527,23 @@ fn build_paths_and_lengths(
         field.byte_length = total_group_bytes * multiplier;
         field.logical_type = infer_logical_type(field);
     }
+    ancestors.pop();
 }
 
 fn calculate_offsets(
     field: &mut DataFieldIr,
     absolute_offset: i64,
     relative_offset: i64,
-    name_info: &mut HashMap<String, (String, i64, i64, i64)>,
+    name_info: &mut HashMap<String, FieldLayoutInfo>,
 ) {
     field.byte_offset = absolute_offset;
     field.relative_offset = relative_offset;
-    let info = (
-        field.id.clone(),
-        field.byte_offset,
-        field.relative_offset,
-        field.byte_length,
-    );
+    let info = FieldLayoutInfo {
+        id: field.id.clone(),
+        byte_offset: field.byte_offset,
+        relative_offset: field.relative_offset,
+        byte_length: field.byte_length,
+    };
     name_info
         .entry(field.name.to_ascii_uppercase())
         .or_insert_with(|| info.clone());
@@ -643,7 +561,7 @@ fn calculate_offsets(
                 .map(|sib| (sib.byte_offset, sib.relative_offset))
                 .or_else(|| {
                     resolve_from_name_info(&field.children[i], &target_name, name_info)
-                        .map(|v| (v.1, v.2))
+                        .map(|v| (v.byte_offset, v.relative_offset))
                 })
             {
                 calculate_offsets(&mut field.children[i], target_abs, target_rel, name_info);
@@ -661,7 +579,7 @@ fn resolve_renames_in_subtree(
     field: &mut DataFieldIr,
     left_siblings: &[DataFieldIr],
     right_siblings: &[DataFieldIr],
-    name_info: &HashMap<String, (String, i64, i64, i64)>,
+    name_info: &HashMap<String, FieldLayoutInfo>,
 ) {
     if is_renames(field) {
         let from_target = field.renames_from.as_deref().and_then(|name| {
@@ -672,20 +590,20 @@ fn resolve_renames_in_subtree(
             find_in_siblings(left_siblings, right_siblings, name)
                 .or_else(|| name_info.get(&name.to_ascii_uppercase()).cloned())
         });
-        if let Some((from_id, from_off, from_rel, from_len)) = from_target {
-            field.renames_from_field_id = Some(from_id);
-            field.byte_offset = from_off;
-            field.relative_offset = from_rel;
-            if let Some((thru_id, thru_off, _, thru_len)) = thru_target {
-                field.renames_thru_field_id = Some(thru_id);
-                let span_end = thru_off + thru_len;
-                field.byte_length = if span_end >= from_off {
-                    span_end - from_off
+        if let Some(from) = from_target {
+            field.renames_from_field_id = Some(from.id);
+            field.byte_offset = from.byte_offset;
+            field.relative_offset = from.relative_offset;
+            if let Some(thru) = thru_target {
+                field.renames_thru_field_id = Some(thru.id);
+                let span_end = thru.byte_offset + thru.byte_length;
+                field.byte_length = if span_end >= from.byte_offset {
+                    span_end - from.byte_offset
                 } else {
-                    from_len
+                    from.byte_length
                 };
             } else {
-                field.byte_length = from_len;
+                field.byte_length = from.byte_length;
             }
             field.element_byte_length = field.byte_length;
             field.logical_type = format!("Renames Alias ({} bytes)", field.byte_length);
@@ -702,16 +620,16 @@ fn find_in_siblings(
     left: &[DataFieldIr],
     right: &[DataFieldIr],
     target: &str,
-) -> Option<(String, i64, i64, i64)> {
+) -> Option<FieldLayoutInfo> {
     for slice in [left, right] {
         for sib in slice {
             if sib.name.eq_ignore_ascii_case(target) {
-                return Some((
-                    sib.id.clone(),
-                    sib.byte_offset,
-                    sib.relative_offset,
-                    sib.byte_length,
-                ));
+                return Some(FieldLayoutInfo {
+                    id: sib.id.clone(),
+                    byte_offset: sib.byte_offset,
+                    relative_offset: sib.relative_offset,
+                    byte_length: sib.byte_length,
+                });
             }
             if let Some(found) = find_descendant(sib, target) {
                 return Some(found);
@@ -721,15 +639,15 @@ fn find_in_siblings(
     None
 }
 
-fn find_descendant(root: &DataFieldIr, target: &str) -> Option<(String, i64, i64, i64)> {
+fn find_descendant(root: &DataFieldIr, target: &str) -> Option<FieldLayoutInfo> {
     for child in &root.children {
         if child.name.eq_ignore_ascii_case(target) {
-            return Some((
-                child.id.clone(),
-                child.byte_offset,
-                child.relative_offset,
-                child.byte_length,
-            ));
+            return Some(FieldLayoutInfo {
+                id: child.id.clone(),
+                byte_offset: child.byte_offset,
+                relative_offset: child.relative_offset,
+                byte_length: child.byte_length,
+            });
         }
         if let Some(found) = find_descendant(child, target) {
             return Some(found);

@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
-mod asg;
+pub mod asg;
 mod cobol_runner;
-mod grammar;
-mod preprocessor;
+pub(crate) use cobol_grammar as grammar;
+pub mod preprocessor;
 
 pub use preprocessor::SourceFormat;
 
 use asg::{
+    auditor::audit_program_unit,
     data::DataDivisionAsg,
     data_extractor::{extract_data_division, DataFieldIr, ExtractedDataDivision},
     environment::{EnvironmentDivisionAsg, FileControlEntryAsg},
@@ -94,34 +95,15 @@ pub fn parse_file_with_options(
         .collect();
     let dictionary = build_dictionary_json(&extracted_data, &env_asg.file_controls, &controls_json);
 
-    let mut total_calls = extracted_data.audit.data_calls + extracted_proc.total_asg_calls;
-    for fc in &env_asg.file_controls {
-        if let Some(fs) = &fc.file_status_var {
-            if extracted_data
-                .name_to_id
-                .contains_key(&fs.trim().to_ascii_uppercase())
-            {
-                total_calls += 1;
-            }
-        }
-    }
-
-    let mut audit = json!({
-        "totalAsgDataEntries": extracted_data.audit.total_asg_data_entries,
-        "totalAsgLevel88Entries": extracted_data.audit.total_asg_level88_entries,
-        "totalAsgParagraphs": extracted_proc.total_asg_paragraphs,
-        "totalAsgStatements": extracted_proc.total_asg_statements,
-        "totalAsgCalls": total_calls,
-    });
-    if !extracted_data.audit.asg_variable_names.is_empty() {
-        audit["asgVariableNames"] = json!(extracted_data.audit.asg_variable_names);
-    }
-    if !extracted_data.audit.asg_level88_names.is_empty() {
-        audit["asgLevel88Names"] = json!(extracted_data.audit.asg_level88_names);
-    }
-    if !extracted_proc.asg_paragraph_calls.is_empty() {
-        audit["asgParagraphCalls"] = Value::Object(extracted_proc.asg_paragraph_calls);
-    }
+    let audit_summary = audit_program_unit(
+        &data_asg,
+        &proc_asg,
+        &env_asg.file_controls,
+        &extracted_data.name_to_id,
+        extracted_proc.total_asg_calls,
+        extracted_proc.asg_paragraph_calls,
+    );
+    let audit = audit_summary.to_json();
 
     let (program_id, id_metadata) = extract_id_division(&tree, &prep.code, &fallback_name);
     let mut ir = json!({

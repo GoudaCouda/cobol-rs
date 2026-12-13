@@ -91,3 +91,36 @@ pub fn parse_cobol<'input>(
 
     Ok(tree)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_cobol;
+    use crate::preprocessor::{preprocess_str, PreprocessParams};
+    use crate::SourceFormat;
+
+    #[test]
+    fn strict_rejects_syntax_error_while_tolerant_recovers() {
+        let bad_cobol = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. BADSYN.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           MOVE TO WS-X
+           GOBACK.
+"#;
+        let params = PreprocessParams {
+            format: SourceFormat::Fixed,
+            directories: &[],
+            extensions: &[],
+            ignore_syntax_errors: false,
+        };
+        let mut active = Vec::new();
+        let (code, _) =
+            preprocess_str(bad_cobol, "BADSYN.cbl", &params, &mut active).expect("preprocess_str");
+
+        let strict_err = parse_cobol(&code, false).unwrap_err();
+        assert!(strict_err.starts_with("COBOL syntax error: line "));
+
+        let tolerant = parse_cobol(&code, true);
+        assert!(tolerant.is_ok());
+    }
+}
