@@ -340,10 +340,11 @@ fn snapshot_tokens<'input>(
 }
 
 fn hidden_tokens_to_left(tok_pos: isize, tokens: &[TokenInfo]) -> String {
-    if tok_pos <= 0 {
+    if tok_pos <= 0 || tokens.is_empty() {
         return String::new();
     }
-    let mut start = tok_pos as usize;
+    let end = (tok_pos as usize).min(tokens.len());
+    let mut start = end;
     while start > 0 {
         let prev = &tokens[start - 1];
         if prev.channel == 0 {
@@ -352,7 +353,7 @@ fn hidden_tokens_to_left(tok_pos: isize, tokens: &[TokenInfo]) -> String {
         start -= 1;
     }
     let mut out = String::new();
-    for tok in &tokens[start..tok_pos as usize] {
+    for tok in &tokens[start..end] {
         if tok.channel == TOKEN_HIDDEN_CHANNEL as isize {
             out.push_str(&tok.text);
         }
@@ -366,11 +367,14 @@ where
 {
     let start = node.start().get_token_index();
     let stop = node.stop().get_token_index();
-    if start < 0 || stop < start {
+    if start < 0 || stop < start || tokens.is_empty() {
         return node.get_text();
     }
     let start_idx = start as usize;
     let stop_idx = (stop as usize).min(tokens.len().saturating_sub(1));
+    if start_idx > stop_idx {
+        return node.get_text();
+    }
     let mut out = String::new();
     for tok in &tokens[start_idx..=stop_idx] {
         if tok.text != "<EOF>" {
