@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use cobolscope_parser::{parse_file_with_options, SourceFormat};
+use cobol_rs::{parse_file_with_options, SourceFormat};
 use serde_json::Value;
 use std::{
     env,
@@ -37,7 +37,7 @@ fn run() -> Result<Option<Value>, String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.is_empty() {
         return Err(
-            "usage: cobolscope-parser SOURCE [--format FIXED|VARIABLE|TANDEM] [-I DIR] [--copybook-ext EXT,...] [--ignore-syntax-errors] | --manifest FILE --output-dir DIR ..."
+            "usage: cobol-rs SOURCE [--format FIXED|VARIABLE|TANDEM] [-I DIR] [--copybook-ext EXT,...] [--ignore-syntax-errors] | --manifest FILE --output-dir DIR ..."
                 .to_owned(),
         );
     }

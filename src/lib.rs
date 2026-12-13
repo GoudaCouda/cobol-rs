@@ -60,7 +60,7 @@ impl Default for ParseOptions {
 /// invalid syntax, or a construct outside the supported slice.
 ///
 /// ```no_run
-/// use cobolscope_parser::{parse_file_with_config, ParseOptions, SourceFormat};
+/// use cobol_rs::{parse_file_with_config, ParseOptions, SourceFormat};
 /// use std::path::Path;
 ///
 /// let options = ParseOptions {
@@ -90,7 +90,7 @@ pub fn parse_file_with_config(path: &Path, options: &ParseOptions) -> Result<Val
 ///
 /// ```no_run
 /// use std::path::Path;
-/// let ir = cobolscope_parser::parse_file(Path::new("HELLO.cbl"), &[], &[])?;
+/// let ir = cobol_rs::parse_file(Path::new("HELLO.cbl"), &[], &[])?;
 /// assert_eq!(ir["irSchemaVersion"], 3);
 /// # Ok::<(), String>(())
 /// ```

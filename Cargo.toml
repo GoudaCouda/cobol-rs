@@ -2,11 +2,11 @@
 members = ["crates/cobol-grammar"]
 
 [package]
-name = "cobolscope-parser"
+name = "cobol-rs"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Safe Rust COBOL-85/2002 preprocessor, ANTLR4 parser, typed ASG builder, and canonical JSON IR v3 emitter (ProLeap port)"
+description = "Safe Rust COBOL-85/2002 preprocessor, ANTLR4 parser, typed ASG builder, and JSON IR emitter"
 repository = "https://github.com/GoudaCouda/cobol-rs"
 readme = "README.md"
 keywords = ["cobol", "parser", "asg", "antlr4", "static-analysis"]
