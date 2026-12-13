@@ -2,7 +2,7 @@
 
 A fast, safe Rust COBOL-85/2002 parser, preprocessor, typed Abstract Semantic Graph (ASG) builder, and JSON IR emitter — available as both a **Rust SDK** (`cobol_rs`) and a **standalone CLI** (`cobol-rs`).
 
-Built as the parser backend for [CobolScope](https://github.com/GoudaCouda/cobolscope) ([live demo](https://goudacouda.github.io/cobolscope/)).
+> If you're looking for an **end-to-end analysis and visualization tool**, check out [**CobolScope**](https://github.com/GoudaCouda/cobolscope) — built on top of `cobol-rs` to generate interactive procedure call graphs, binary memory data dictionaries, dead-code reachability reports, and JCL pipeline portals ([live demo](https://goudacouda.github.io/cobolscope/)).
 
 ## Overview
 
