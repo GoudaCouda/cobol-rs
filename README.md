@@ -4,21 +4,40 @@ A fast, safe Rust COBOL-85/2002 parser, preprocessor, typed Abstract Semantic Gr
 
 > If you're looking for an **end-to-end analysis and visualization tool**, check out [**CobolScope**](https://github.com/GoudaCouda/cobolscope) — built on top of `cobol-rs` to generate interactive procedure call graphs, binary memory data dictionaries, dead-code reachability reports, and JCL pipeline portals ([live demo](https://goudacouda.github.io/cobolscope/)).
 
-## Overview
+## Features
 
 - **Copybooks & Preprocessing**: Full support for copybooks (`COPY`, `COPY ... REPLACING`, nested and repeated copybooks, and `EXEC SQL INCLUDE`) with configurable search directories and extensions, plus `FIXED`, `VARIABLE`, and `TANDEM` formats, multiline continuations, `REPLACE`, compiler directives, embedded `EXEC` blocks, and exact physical source-location mapping.
 - **Typed ASG & Analysis**: Lowers Environment, Data, and Procedure Divisions into a typed ASG with memory-offset layout, scoped symbol resolution, control-flow analysis, and graph auditing.
 - **SDK & CLI**: Embed directly in Rust applications via `cobol_rs`, or invoke the standalone `cobol-rs` executable in single-file or batch manifest mode.
 
-## CLI Usage
+## Installation
 
-Build the release binary:
+### Standalone CLI
+
+```bash
+cargo install --git https://github.com/GoudaCouda/cobol-rs
+```
+
+Or build from a local clone:
 
 ```bash
 cargo build --release
 ```
 
-### Single-File Mode
+### Rust SDK
+
+Add `cobol-rs` to your `Cargo.toml`:
+
+```toml
+[dependencies]
+cobol-rs = { git = "https://github.com/GoudaCouda/cobol-rs" }
+```
+
+## Usage
+
+### CLI Usage
+
+#### Single-File Mode
 
 Parses a COBOL program (resolving copybooks from `-I`) and writes canonical JSON IR to `stdout`:
 
@@ -34,7 +53,7 @@ cobol-rs PROGRAM.cbl --format FIXED -I ./copybooks
 | `--ignore-syntax-errors` | Enable tolerant error recovery |
 | `-j, --jobs <N>` | Number of parallel workers in `--manifest` mode (defaults to CPU count) |
 
-### Batch Manifest Mode
+#### Batch Manifest Mode
 
 Parses a newline-delimited manifest of COBOL files and writes collision-safe JSON IR files into `--output-dir`:
 
@@ -42,16 +61,9 @@ Parses a newline-delimited manifest of COBOL files and writes collision-safe JSO
 cobol-rs --manifest files.txt FIXED --output-dir ./ir-out -I ./copybooks
 ```
 
-## Rust SDK Usage
+### Rust SDK Usage
 
-Add `cobol-rs` to your `Cargo.toml`:
-
-```toml
-[dependencies]
-cobol-rs = { git = "https://github.com/GoudaCouda/cobol-rs" }
-```
-
-### Walking the Typed ASG
+#### Walking the Typed ASG
 
 Use `analyze_file` (or `analyze_str` for in-memory source) with `AsgVisitor` and `walk_program` to traverse the Environment, Data, and Procedure Divisions exhaustively:
 
@@ -99,7 +111,7 @@ fn main() -> Result<(), String> {
 }
 ```
 
-### In-Memory Parsing & Virtual Copybooks
+#### In-Memory Parsing & Virtual Copybooks
 
 Use `parse_str` / `analyze_str` with `MemoryCopybookResolver` (or implement `CopybookResolver`) to parse COBOL without touching the filesystem:
 
@@ -118,7 +130,7 @@ let options = ParseOptions {
 let ir = parse_str(source_text, "PROGRAM.cbl", &options)?;
 ```
 
-### Parsing Directly to JSON IR
+#### Parsing Directly to JSON IR
 
 Use `parse_file_with_config` to emit the full canonical JSON IR (including computed byte layouts, resolved field IDs, control-flow successors, and ASG audit summary):
 
