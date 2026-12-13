@@ -88,8 +88,14 @@ pub fn audit_program_unit(
     }
 
     for fc in file_controls {
-        if let Some(fs) = &fc.file_status_var {
-            if known_data_names.contains_key(&fs.trim().to_ascii_uppercase()) {
+        for var in fc
+            .file_status_var
+            .iter()
+            .chain(fc.record_key.iter())
+            .chain(fc.relative_key.iter())
+            .chain(fc.alternate_record_keys.iter())
+        {
+            if known_data_names.contains_key(&var.trim().to_ascii_uppercase()) {
                 summary.total_asg_calls += 1;
             }
         }

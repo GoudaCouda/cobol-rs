@@ -26,6 +26,7 @@ struct StatementIr {
     operation: Option<String>,
     target: Option<String>,
     thru: Option<String>,
+    perform_call_text: Option<String>,
     depending_on: Option<String>,
     from_expr: Option<String>,
     to_targets: Vec<String>,
@@ -75,6 +76,7 @@ struct StatementIr {
     not_on_size_error_statements: Vec<StatementIr>,
     on_overflow_statements: Vec<StatementIr>,
     not_on_overflow_statements: Vec<StatementIr>,
+    aux_nested_statements: Vec<StatementIr>,
     location: super::SourceLocation,
 }
 
@@ -228,7 +230,10 @@ pub fn extract_procedure_division(
             if s.stmt_type == "PERFORM" {
                 if let Some(target) = &s.target {
                     if let Some(thru) = &s.thru {
-                        let call_text = format!("{target}THRU{thru}");
+                        let call_text = s
+                            .perform_call_text
+                            .clone()
+                            .unwrap_or_else(|| format!("{target}THRU{thru}"));
                         if let Some(&j) = para_index_by_name.get(&target.to_ascii_uppercase()) {
                             let tname = para_ir_list[j].para.name.clone();
                             asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
@@ -293,7 +298,6 @@ pub fn extract_procedure_division(
                     if let Some(&j) = para_index_by_name.get(&target.to_ascii_uppercase()) {
                         let tname = para_ir_list[j].para.name.clone();
                         asg_para_calls_map.entry(tname.clone()).or_default().push(tname);
-                        total_calls += 1;
                     }
                 }
             }
@@ -366,17 +370,6 @@ fn collect_nested<'a>(stmt: &'a StatementIr, acc: &mut Vec<&'a StatementIr>) {
         &stmt.then_statements,
         &stmt.else_statements,
         &stmt.nested_statements,
-        &stmt.when_other_statements,
-        &stmt.invalid_key_statements,
-        &stmt.not_invalid_key_statements,
-        &stmt.on_exception_statements,
-        &stmt.not_on_exception_statements,
-        &stmt.at_end_statements,
-        &stmt.not_at_end_statements,
-        &stmt.on_size_error_statements,
-        &stmt.not_on_size_error_statements,
-        &stmt.on_overflow_statements,
-        &stmt.not_on_overflow_statements,
     ] {
         for s in list {
             collect_nested(s, acc);
@@ -389,6 +382,24 @@ fn collect_nested<'a>(stmt: &'a StatementIr, acc: &mut Vec<&'a StatementIr>) {
     }
     for (_, stmts) in &stmt.search_when_branches {
         for s in stmts {
+            collect_nested(s, acc);
+        }
+    }
+    for list in [
+        &stmt.when_other_statements,
+        &stmt.invalid_key_statements,
+        &stmt.not_invalid_key_statements,
+        &stmt.on_exception_statements,
+        &stmt.not_on_exception_statements,
+        &stmt.at_end_statements,
+        &stmt.not_at_end_statements,
+        &stmt.on_size_error_statements,
+        &stmt.not_on_size_error_statements,
+        &stmt.on_overflow_statements,
+        &stmt.not_on_overflow_statements,
+        &stmt.aux_nested_statements,
+    ] {
+        for s in list {
             collect_nested(s, acc);
         }
     }
@@ -532,6 +543,7 @@ fn map_statement(
         operation: stmt.details.operation.clone(),
         target: stmt.details.target.clone(),
         thru: stmt.details.thru.clone(),
+        perform_call_text: stmt.details.perform_call_text.clone(),
         depending_on: stmt.details.depending_on.clone(),
         from_expr: stmt.details.from_expr.clone(),
         to_targets: stmt.details.to_targets.clone(),
@@ -604,6 +616,7 @@ fn map_statement(
         not_on_size_error_statements: map_list(&stmt.details.not_on_size_error_statements),
         on_overflow_statements: map_list(&stmt.details.on_overflow_statements),
         not_on_overflow_statements: map_list(&stmt.details.not_on_overflow_statements),
+        aux_nested_statements: map_list(&stmt.details.aux_nested_statements),
         location: stmt.location.clone(),
     }
 }

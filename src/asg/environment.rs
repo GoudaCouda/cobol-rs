@@ -1,12 +1,13 @@
 use super::{clean_context_text, SourceLocation};
 use crate::{
     grammar::cobolparser::{
-        AccessModeClauseContextAttrs, CompilationUnitContextAttrs,
-        EnvironmentDivisionBodyContextAttrs, EnvironmentDivisionContextAttrs,
-        FileControlClauseContextAttrs, FileControlEntryContextAttrs,
-        FileControlParagraphContextAttrs, FileStatusClauseContextAttrs,
-        InputOutputSectionContextAttrs, InputOutputSectionParagraphContextAttrs,
-        OrganizationClauseContextAttrs, ProgramUnitContextAttrs, RecordKeyClauseContextAttrs,
+        AccessModeClauseContextAttrs, AlternateRecordKeyClauseContextAttrs,
+        CompilationUnitContextAttrs, EnvironmentDivisionBodyContextAttrs,
+        EnvironmentDivisionContextAttrs, FileControlClauseContextAttrs,
+        FileControlEntryContextAttrs, FileControlParagraphContextAttrs,
+        FileStatusClauseContextAttrs, InputOutputSectionContextAttrs,
+        InputOutputSectionParagraphContextAttrs, OrganizationClauseContextAttrs,
+        ProgramUnitContextAttrs, RecordKeyClauseContextAttrs, RelativeKeyClauseContextAttrs,
         SelectClauseContextAttrs, StartRuleContext, StartRuleContextAttrs,
     },
     preprocessor::SourceMap,
@@ -27,6 +28,7 @@ pub struct FileControlEntryAsg {
     pub access_mode: Option<String>,
     pub file_status_var: Option<String>,
     pub record_key: Option<String>,
+    pub relative_key: Option<String>,
     pub alternate_record_keys: Vec<String>,
     pub location: SourceLocation,
 }
@@ -69,6 +71,7 @@ impl EnvironmentDivisionAsg {
                         access_mode: None,
                         file_status_var: None,
                         record_key: None,
+                        relative_key: None,
                         alternate_record_keys: Vec::new(),
                         location,
                     };
@@ -94,6 +97,14 @@ impl EnvironmentDivisionAsg {
                                 .map(|q| q.get_text())
                                 .unwrap_or_else(|| clean_record_key(&clean_context_text(&*rk, code)));
                             entry.record_key = Some(val);
+                        } else if let Some(rel) = clause.relativeKeyClause() {
+                            if let Some(q) = rel.qualifiedDataName() {
+                                entry.relative_key = Some(q.get_text());
+                            }
+                        } else if let Some(ark) = clause.alternateRecordKeyClause() {
+                            if let Some(q) = ark.qualifiedDataName() {
+                                entry.alternate_record_keys.push(q.get_text());
+                            }
                         }
                     }
                     asg.file_controls.push(entry);

@@ -31,7 +31,9 @@ use crate::{
         OnSizeErrorPhraseContextAttrs, PerformInlineStatementContextAttrs,
         PerformProcedureStatementContextAttrs, PerformStatementContextAttrs,
         PerformTypeContext, PerformTypeContextAttrs, ReadIntoContextAttrs, ReadKeyContextAttrs,
-        ReadStatementContextAttrs, RewriteFromContextAttrs, RewriteStatementContextAttrs, SearchStatementContextAttrs, SearchWhenContextAttrs,
+        ReadStatementContextAttrs, ReceiveIntoStatementContextAttrs, ReceiveNoDataContextAttrs,
+        ReceiveStatementContextAttrs, ReceiveWithDataContextAttrs, RewriteFromContextAttrs,
+        RewriteStatementContextAttrs, SearchStatementContextAttrs, SearchWhenContextAttrs,
         SetStatementContextAttrs, SetToStatementContextAttrs, SetUpDownByStatementContextAttrs,
         StartStatementContextAttrs, StatementContext, StatementContextAttrs,
         StringIntoPhraseContextAttrs, StringSendingPhraseContextAttrs,
@@ -163,6 +165,7 @@ pub struct StatementDetails {
     pub operation: Option<String>,
     pub target: Option<String>,
     pub thru: Option<String>,
+    pub perform_call_text: Option<String>,
     pub depending_on: Option<String>,
     pub from_expr: Option<String>,
     pub to_targets: Vec<String>,
@@ -207,6 +210,7 @@ pub struct StatementDetails {
     pub not_on_size_error_statements: Vec<StatementAsg>,
     pub on_overflow_statements: Vec<StatementAsg>,
     pub not_on_overflow_statements: Vec<StatementAsg>,
+    pub aux_nested_statements: Vec<StatementAsg>,
     pub expr_calls: ExprCallsAsg,
 }
 
@@ -320,6 +324,7 @@ pub fn lower_statement<'input>(
             }
             if names.len() > 1 {
                 details.thru = names.last().cloned();
+                details.perform_call_text = Some(proc.get_text());
             }
             if let Some(pt) = proc.performType() {
                 apply_perform_type(&pt, code, &mut details);
@@ -859,7 +864,9 @@ pub fn lower_statement<'input>(
             let text = clean_context_text(&*id, code);
             if mutates {
                 details.targets.push(text);
-                details.target_exprs.push(TypedRoleExpr::target(&*id, code));
+                details
+                    .target_exprs
+                    .push(TypedRoleExpr::target_also_source(&*id, code));
             } else {
                 details.operands.push(text);
                 details.source_exprs.push(TypedRoleExpr::source(&*id, code));
@@ -998,7 +1005,19 @@ pub fn lower_statement<'input>(
         "NEXT_SENTENCE"
     } else if ctx.purgeStatement().is_some() {
         "PURGE"
-    } else if ctx.receiveStatement().is_some() {
+    } else if let Some(recv) = ctx.receiveStatement() {
+        if let Some(into) = recv.receiveIntoStatement() {
+            if let Some(nd) = into.receiveNoData() {
+                details
+                    .aux_nested_statements
+                    .extend(lower_statements(&nd.statement_all(), code, source_map));
+            }
+            if let Some(wd) = into.receiveWithData() {
+                details
+                    .aux_nested_statements
+                    .extend(lower_statements(&wd.statement_all(), code, source_map));
+            }
+        }
         "RECEIVE"
     } else if ctx.releaseStatement().is_some() {
         "RELEASE"
