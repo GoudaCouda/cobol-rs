@@ -13,11 +13,19 @@ keywords = ["cobol", "parser", "asg", "antlr4", "static-analysis"]
 categories = ["parsing", "compilers", "command-line-utilities"]
 publish = false
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+wasm = ["dep:wasm-bindgen"]
+
 [dependencies]
 antlr4rust = "=0.6.0"
 cobol-grammar = { path = "crates/cobol-grammar" }
 serde_json = "1"
 serde = "1"
+wasm-bindgen = { version = "0.2", optional = true }
 
 [profile.release]
 lto = "thin"

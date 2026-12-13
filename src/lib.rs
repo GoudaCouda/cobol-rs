@@ -31,8 +31,10 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 const PARSER_STACK_SIZE: usize = 16 * 1024 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_with_parser_stack<T, F>(f: F) -> Result<T, String>
 where
     T: Send + 'static,
@@ -44,6 +46,15 @@ where
         .map_err(|e| e.to_string())?
         .join()
         .map_err(|_| "parser thread panicked".to_owned())?
+}
+
+#[cfg(target_arch = "wasm32")]
+fn run_with_parser_stack<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    f()
 }
 
 /// Lowered Abstract Semantic Graph (ASG) for a COBOL program unit.
@@ -607,5 +618,43 @@ mod tests {
 "#;
         let err = parse_str(src, "CYCLIC.cbl", &options).expect_err("expected cycle error");
         assert!(err.contains("cyclic COPY"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn nested_in_memory_copybooks_resolve_without_fs_dirs() {
+        let mut resolver = MemoryCopybookResolver::new();
+        resolver.insert(
+            "OUTER",
+            "copy/OUTER.cpy",
+            "       01 WS-OUTER.\n           COPY INNER.\n",
+        );
+        resolver.insert("INNER", "copy/INNER.cpy", "           05 WS-INNER PIC X(4).\n");
+        let options = ParseOptions {
+            copybook_dirs: vec![],
+            copybook_resolver: Some(Arc::new(resolver)),
+            ..ParseOptions::default()
+        };
+        let src = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. NESTED.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+           COPY OUTER.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           MOVE 'ABCD' TO WS-INNER.
+           STOP RUN.
+"#;
+        let ir = parse_str(src, "NESTED.cbl", &options).expect("parse_str");
+        assert_eq!(ir["programId"], "NESTED");
+        let ws = ir["dataDictionary"]["workingStorageSection"]
+            .as_array()
+            .expect("workingStorageSection");
+        assert_eq!(ws.len(), 1);
+        assert_eq!(ws[0]["name"], "WS-OUTER");
+        assert_eq!(ws[0]["location"]["sourceFile"], "copy/OUTER.cpy");
+        let children = ws[0]["children"].as_array().expect("children");
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["name"], "WS-INNER");
+        assert_eq!(children[0]["location"]["sourceFile"], "copy/INNER.cpy");
     }
 }

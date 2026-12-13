@@ -30,10 +30,11 @@ use antlr4rust::{
 };
 use std::{
     cell::RefCell,
-    fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
 
 const TRIGGERS: [&str; 12] = [
     "cbl",
@@ -50,7 +51,9 @@ const TRIGGERS: [&str; 12] = [
     "title",
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 const BUILTIN_SQL_INCLUDES: [&str; 2] = ["SQLCA", "SQLDA"];
+#[cfg(not(target_arch = "wasm32"))]
 const DEFAULT_SQL_INCLUDE_EXTS: [&str; 13] = [
     "", "cpy", "CPY", "dcl", "DCL", "dclgen", "DCLGEN", "sql", "SQL", "inc", "INC", "cbl", "cob",
 ];
@@ -465,6 +468,22 @@ impl<'a> DocumentListener<'a> {
         result
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn include_file(
+        &mut self,
+        path: &Path,
+        _kind: &str,
+        orig_line: usize,
+    ) -> Result<(String, SourceMap), String> {
+        Err(format!(
+            "{}:{}: copybook {} not found",
+            self.source_file_name,
+            orig_line,
+            path.display()
+        ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn include_file(
         &mut self,
         path: &Path,
@@ -585,6 +604,16 @@ fn find_copy_book<'input>(
     resolve_copybook(&raw, params.directories, params.extensions)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn resolve_copybook(
+    name: &str,
+    _directories: &[PathBuf],
+    _extensions: &[String],
+) -> Result<PathBuf, String> {
+    Err(format!("copybook {name} not found"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn resolve_copybook(
     name: &str,
     directories: &[PathBuf],
@@ -638,6 +667,16 @@ fn resolve_copybook(
     Ok(candidates.remove(0))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn find_sql_include_file(
+    _member: &str,
+    _primary_source_file: &str,
+    _params: &PreprocessParams<'_>,
+) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn find_sql_include_file(
     member: &str,
     primary_source_file: &str,
