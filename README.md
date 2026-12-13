@@ -30,6 +30,7 @@ cobol-rs PROGRAM.cbl --format FIXED -I ./copybooks
 | `-I <DIR>` | Add a copybook search directory (repeatable) |
 | `--copybook-ext <EXT,...>` | Comma-separated copybook extensions (default: `cpy,cbl,cob,copy,inc,txt,`) |
 | `--ignore-syntax-errors` | Enable tolerant error recovery |
+| `-j, --jobs <N>` | Number of parallel workers in `--manifest` mode (defaults to CPU count) |
 
 ### Batch Manifest Mode
 
@@ -50,43 +51,69 @@ cobol-rs = { git = "https://github.com/GoudaCouda/cobol-rs" }
 
 ### Walking the Typed ASG
 
-Use `analyze_file` to preprocess copybooks, parse the program, and walk the Environment, Data, and Procedure Division ASGs directly:
+Use `analyze_file` (or `analyze_str` for in-memory source) with `AsgVisitor` and `walk_program` to traverse the Environment, Data, and Procedure Divisions exhaustively:
 
 ```rust
-use cobol_rs::{analyze_file, ParseOptions, SourceFormat};
+use cobol_rs::{analyze_file, walk_program, AsgVisitor, ParseOptions};
+use cobol_rs::asg::{
+    data::{DataDivisionAsg, DataEntry},
+    environment::FileControlEntryAsg,
+    procedure::ParagraphAsg,
+    statement_asg::StatementAsg,
+};
 use std::path::{Path, PathBuf};
+
+struct SummaryVisitor;
+
+impl AsgVisitor for SummaryVisitor {
+    fn visit_file_control(&mut self, fc: &FileControlEntryAsg) {
+        println!("SELECT {} (status: {:?})", fc.select_name, fc.file_status_var);
+    }
+
+    fn visit_data_entry(&mut self, _data: &DataDivisionAsg, entry: &DataEntry) {
+        if let Some(name) = &entry.name {
+            println!("  {:?} {}", entry.level, name);
+        }
+    }
+
+    fn visit_paragraph(&mut self, para: &ParagraphAsg) {
+        println!("Paragraph {} ({} statements)", para.name, para.statements.len());
+    }
+
+    fn visit_statement(&mut self, stmt: &StatementAsg) {
+        println!("  [{}] {}", stmt.stmt_type, stmt.raw_text);
+    }
+}
 
 fn main() -> Result<(), String> {
     let options = ParseOptions {
-        format: SourceFormat::Fixed,
         copybook_dirs: vec![PathBuf::from("./copybooks")],
         ..ParseOptions::default()
     };
 
     let program = analyze_file(Path::new("PROGRAM.cbl"), &options)?;
-    println!("Program: {}", program.program_id);
-
-    // Walk FILE-CONTROL entries
-    for fc in &program.environment.file_controls {
-        println!("  SELECT {} (status: {:?})", fc.select_name, fc.file_status_var);
-    }
-
-    // Walk Working-Storage data items
-    for &root_id in &program.data.working_storage_roots {
-        let entry = &program.data.entries[root_id];
-        println!("  {:02} {} {:?}", entry.level, entry.name, entry.pic);
-    }
-
-    // Walk Procedure Division paragraphs and statements
-    for para in &program.procedure.paragraphs {
-        println!("  Paragraph {} ({} statements)", para.name, para.statements.len());
-        for stmt in &para.statements {
-            println!("    [{}] {}", stmt.stmt_type, stmt.raw_text);
-        }
-    }
-
+    walk_program(&program, &mut SummaryVisitor);
     Ok(())
 }
+```
+
+### In-Memory Parsing & Virtual Copybooks
+
+Use `parse_str` / `analyze_str` with `MemoryCopybookResolver` (or implement `CopybookResolver`) to parse COBOL without touching the filesystem:
+
+```rust
+use cobol_rs::{parse_str, MemoryCopybookResolver, ParseOptions};
+use std::sync::Arc;
+
+let mut resolver = MemoryCopybookResolver::new();
+resolver.insert("ACCTCOPY", "ACCTCOPY.cpy", "       01 WS-ACCT-ID PIC X(8).\n");
+
+let options = ParseOptions {
+    copybook_resolver: Some(Arc::new(resolver)),
+    ..ParseOptions::default()
+};
+
+let ir = parse_str(source_text, "PROGRAM.cbl", &options)?;
 ```
 
 ### Parsing Directly to JSON IR

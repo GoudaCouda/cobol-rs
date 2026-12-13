@@ -201,6 +201,7 @@ mod tests {
             directories: &[],
             extensions: &[],
             ignore_syntax_errors: false,
+            resolver: None,
         };
         let mut active = Vec::new();
         let (code, source_map) =

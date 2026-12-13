@@ -442,6 +442,29 @@ impl<'a> DocumentListener<'a> {
         out
     }
 
+    fn include_resolved(
+        &mut self,
+        cb: &super::ResolvedCopybook,
+        kind: &str,
+        orig_line: usize,
+    ) -> Result<(String, SourceMap), String> {
+        if self.active_files.contains(&cb.key) {
+            let name = Path::new(&cb.source_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&cb.source_name);
+            return Err(format!(
+                "{}:{}: cyclic {kind} {name}",
+                self.source_file_name, orig_line
+            ));
+        }
+        self.active_files.push(cb.key.clone());
+        let result =
+            super::preprocess_str(&cb.content, &cb.source_name, self.params, self.active_files);
+        self.active_files.pop();
+        result
+    }
+
     fn include_file(
         &mut self,
         path: &Path,
@@ -541,11 +564,8 @@ fn parse_exec_sql_include(text: &str) -> Option<&str> {
     }
 }
 
-fn find_copy_book<'input>(
-    copy_source: &CopySourceContext<'input>,
-    params: &PreprocessParams<'_>,
-) -> Result<PathBuf, String> {
-    let raw = if let Some(word) = copy_source.cobolWord() {
+fn extract_copy_source_name<'input>(copy_source: &CopySourceContext<'input>) -> String {
+    if let Some(word) = copy_source.cobolWord() {
         word.get_text()
     } else if let Some(lit) = copy_source.literal() {
         let t = lit.get_text();
@@ -554,7 +574,14 @@ fn find_copy_book<'input>(
         file.get_text()
     } else {
         copy_source.get_text()
-    };
+    }
+}
+
+fn find_copy_book<'input>(
+    copy_source: &CopySourceContext<'input>,
+    params: &PreprocessParams<'_>,
+) -> Result<PathBuf, String> {
+    let raw = extract_copy_source_name(copy_source);
     resolve_copybook(&raw, params.directories, params.extensions)
 }
 
@@ -799,18 +826,34 @@ impl<'a, 'input> CobolPreprocessorListener<'input> for DocumentListener<'a> {
         }
         let text = text_including_hidden_tokens(ctx, &self.tokens);
         if let Some(member) = parse_exec_sql_include(&text) {
-            if let Some(include_path) =
-                find_sql_include_file(member, &self.source_file_name, self.params)
-            {
-                let orig_line = ctx.start().get_line().max(1) as usize;
-                let resolved_line = self
-                    .line_map
-                    .get(orig_line)
-                    .copied()
-                    .filter(|&v| v > 0)
-                    .unwrap_or(orig_line);
-                match self.include_file(&include_path, "EXEC SQL INCLUDE", resolved_line) {
-                    Ok((include_content, child_map)) => {
+            let orig_line = ctx.start().get_line().max(1) as usize;
+            let resolved_line = self
+                .line_map
+                .get(orig_line)
+                .copied()
+                .filter(|&v| v > 0)
+                .unwrap_or(orig_line);
+            let included = if let Some(resolver) = self.params.resolver {
+                match resolver.resolve(member) {
+                    Ok(Some(cb)) => Some(
+                        self.include_resolved(&cb, "EXEC SQL INCLUDE", resolved_line)
+                            .map(|(c, m)| (c, m, PathBuf::from(&cb.source_name))),
+                    ),
+                    Ok(None) => None,
+                    Err(err) => Some(Err(format!(
+                        "{}:{}: {err}",
+                        self.source_file_name, resolved_line
+                    ))),
+                }
+            } else {
+                find_sql_include_file(member, &self.source_file_name, self.params).map(|path| {
+                    self.include_file(&path, "EXEC SQL INCLUDE", resolved_line)
+                        .map(|(c, m)| (c, m, path))
+                })
+            };
+            if let Some(res) = included {
+                match res {
+                    Ok((include_content, child_map, include_path)) => {
                         if self.contexts.len() == 1 {
                             let prep_child_start = self.ctx_mut().line_count;
                             let orig_copy_start = ctx.start().get_line() as usize;
@@ -893,23 +936,42 @@ impl<'a, 'input> CobolPreprocessorListener<'input> for DocumentListener<'a> {
             .filter(|&v| v > 0)
             .unwrap_or(orig_line);
 
-        let copy_path = match ctx.copySource().as_deref() {
-            Some(source) => match find_copy_book(source, self.params) {
-                Ok(path) => path,
-                Err(err) => {
-                    self.error = Some(format!("{}:{}: {err}", self.source_file_name, resolved_line));
-                    self.pop();
-                    return;
+        let copy_res = match ctx.copySource().as_deref() {
+            Some(source) => {
+                if let Some(resolver) = self.params.resolver {
+                    let raw = extract_copy_source_name(source);
+                    match resolver.resolve(&raw) {
+                        Ok(Some(cb)) => self
+                            .include_resolved(&cb, "COPY", resolved_line)
+                            .map(|(c, m)| (c, m, PathBuf::from(&cb.source_name))),
+                        Ok(None) => Err(format!(
+                            "{}:{}: copybook {raw} not found",
+                            self.source_file_name, resolved_line
+                        )),
+                        Err(err) => Err(format!(
+                            "{}:{}: {err}",
+                            self.source_file_name, resolved_line
+                        )),
+                    }
+                } else {
+                    match find_copy_book(source, self.params) {
+                        Ok(path) => self
+                            .include_file(&path, "COPY", resolved_line)
+                            .map(|(c, m)| (c, m, path)),
+                        Err(err) => Err(format!(
+                            "{}:{}: {err}",
+                            self.source_file_name, resolved_line
+                        )),
+                    }
                 }
-            },
-            None => {
-                self.error = Some(format!("{}:{}: missing COPY source", self.source_file_name, resolved_line));
-                self.pop();
-                return;
             }
+            None => Err(format!(
+                "{}:{}: missing COPY source",
+                self.source_file_name, resolved_line
+            )),
         };
 
-        let (copy_content, child_map) = match self.include_file(&copy_path, "COPY", resolved_line) {
+        let (copy_content, child_map, copy_path) = match copy_res {
             Ok(res) => res,
             Err(err) => {
                 self.error = Some(err);
@@ -974,6 +1036,7 @@ mod tests {
             directories: &[],
             extensions: &[],
             ignore_syntax_errors: false,
+            resolver: None,
         };
         let mut active = Vec::new();
         let (code, _source_map) =

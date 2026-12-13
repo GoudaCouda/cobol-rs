@@ -5,7 +5,10 @@ mod cobol_runner;
 pub(crate) use cobol_grammar as grammar;
 pub mod preprocessor;
 
-pub use preprocessor::SourceFormat;
+pub use asg::visitor::{walk_program, AsgVisitor};
+pub use preprocessor::{
+    CopybookResolver, MemoryCopybookResolver, ResolvedCopybook, SourceFormat,
+};
 
 use asg::{
     auditor::audit_program_unit,
@@ -22,7 +25,11 @@ use grammar::cobolparser::{
 };
 use preprocessor::{PreprocessParams, SourceMap};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const PARSER_STACK_SIZE: usize = 16 * 1024 * 1024;
 
@@ -80,37 +87,109 @@ pub fn analyze_file(path: &Path, options: &ParseOptions) -> Result<ProgramAsg, S
             directories: &options.copybook_dirs,
             extensions: &options.copybook_extensions,
             ignore_syntax_errors: options.ignore_syntax_errors,
+            resolver: options.copybook_resolver.as_deref(),
         };
         let prep = preprocessor::preprocess_file(&path, &params)?;
-        let tree = cobol_runner::parse_cobol(&prep.code, options.ignore_syntax_errors)?;
-        let fallback_name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("PROGRAM")
-            .to_owned();
-        let (program_id, _) = extract_id_division(&tree, &prep.code, &fallback_name);
-        let environment =
-            EnvironmentDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
-        let data = DataDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
-        let procedure =
-            ProcedureDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
-        Ok(ProgramAsg {
-            program_id,
-            source_map: prep.source_map,
-            environment,
-            data,
-            procedure,
-        })
+        build_program_asg(&prep.code, prep.source_map, &path, options.ignore_syntax_errors)
     })
 }
 
-/// Configuration for parsing a COBOL source file with [`parse_file_with_config`].
-#[derive(Clone, Debug)]
+/// Analyze in-memory COBOL source text and return its typed Abstract Semantic Graph ([`ProgramAsg`]).
+///
+/// Use [`ParseOptions::copybook_resolver`] (e.g. [`MemoryCopybookResolver`]) or
+/// [`ParseOptions::copybook_dirs`] to resolve `COPY` and `EXEC SQL INCLUDE` directives.
+///
+/// # Errors
+///
+/// Returns a diagnostic on missing/cyclic copybooks or invalid syntax.
+///
+/// ```
+/// use cobol_rs::{analyze_str, walk_program, AsgVisitor, ParseOptions};
+/// use cobol_rs::asg::procedure::ParagraphAsg;
+///
+/// let src = "       IDENTIFICATION DIVISION.\n\
+///            \x20      PROGRAM-ID. DEMO.\n\
+///            \x20      PROCEDURE DIVISION.\n\
+///            \x20      MAIN-PARA.\n\
+///            \x20          STOP RUN.\n";
+/// let program = analyze_str(src, "DEMO.cbl", &ParseOptions::default())?;
+/// assert_eq!(program.program_id, "DEMO");
+/// # Ok::<(), String>(())
+/// ```
+pub fn analyze_str(
+    content: &str,
+    source_name: &str,
+    options: &ParseOptions,
+) -> Result<ProgramAsg, String> {
+    let content = content.to_owned();
+    let source_name = source_name.to_owned();
+    let options = options.clone();
+    run_with_parser_stack(move || {
+        let params = PreprocessParams {
+            format: options.format,
+            directories: &options.copybook_dirs,
+            extensions: &options.copybook_extensions,
+            ignore_syntax_errors: options.ignore_syntax_errors,
+            resolver: options.copybook_resolver.as_deref(),
+        };
+        let mut active = vec![PathBuf::from(format!("memory://{source_name}"))];
+        let (code, source_map) =
+            preprocessor::preprocess_str(&content, &source_name, &params, &mut active)?;
+        build_program_asg(
+            &code,
+            source_map,
+            Path::new(&source_name),
+            options.ignore_syntax_errors,
+        )
+    })
+}
+
+fn build_program_asg(
+    code: &str,
+    source_map: SourceMap,
+    path: &Path,
+    ignore_syntax_errors: bool,
+) -> Result<ProgramAsg, String> {
+    let tree = cobol_runner::parse_cobol(code, ignore_syntax_errors)?;
+    let fallback_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("PROGRAM")
+        .to_owned();
+    let (program_id, _) = extract_id_division(&tree, code, &fallback_name);
+    let environment = EnvironmentDivisionAsg::build_from_start(&tree, code, &source_map);
+    let data = DataDivisionAsg::build_from_start(&tree, code, &source_map);
+    let procedure = ProcedureDivisionAsg::build_from_start(&tree, code, &source_map);
+    Ok(ProgramAsg {
+        program_id,
+        source_map,
+        environment,
+        data,
+        procedure,
+    })
+}
+
+/// Configuration for parsing or analyzing COBOL source with [`parse_file_with_config`],
+/// [`parse_str`], [`analyze_file`], or [`analyze_str`].
+#[derive(Clone)]
 pub struct ParseOptions {
     pub format: SourceFormat,
     pub copybook_dirs: Vec<PathBuf>,
     pub copybook_extensions: Vec<String>,
     pub ignore_syntax_errors: bool,
+    pub copybook_resolver: Option<Arc<dyn CopybookResolver>>,
+}
+
+impl fmt::Debug for ParseOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParseOptions")
+            .field("format", &self.format)
+            .field("copybook_dirs", &self.copybook_dirs)
+            .field("copybook_extensions", &self.copybook_extensions)
+            .field("ignore_syntax_errors", &self.ignore_syntax_errors)
+            .field("has_copybook_resolver", &self.copybook_resolver.is_some())
+            .finish()
+    }
 }
 
 impl Default for ParseOptions {
@@ -128,6 +207,7 @@ impl Default for ParseOptions {
                 String::new(),
             ],
             ignore_syntax_errors: false,
+            copybook_resolver: None,
         }
     }
 }
@@ -152,13 +232,53 @@ impl Default for ParseOptions {
 /// # Ok::<(), String>(())
 /// ```
 pub fn parse_file_with_config(path: &Path, options: &ParseOptions) -> Result<Value, String> {
-    parse_file_with_options(
-        path,
-        &options.copybook_dirs,
-        &options.copybook_extensions,
-        options.format,
-        options.ignore_syntax_errors,
-    )
+    let path = path.to_path_buf();
+    let options = options.clone();
+    run_with_parser_stack(move || {
+        let params = PreprocessParams {
+            format: options.format,
+            directories: &options.copybook_dirs,
+            extensions: &options.copybook_extensions,
+            ignore_syntax_errors: options.ignore_syntax_errors,
+            resolver: options.copybook_resolver.as_deref(),
+        };
+        let prep = preprocessor::preprocess_file(&path, &params)?;
+        build_ir_from_preprocessed(&prep.code, &prep.source_map, &path, options.format, options.ignore_syntax_errors)
+    })
+}
+
+/// Parse in-memory COBOL source text into canonical IR v3 using [`ParseOptions`].
+///
+/// # Errors
+///
+/// Returns a diagnostic on missing/cyclic copybooks or invalid syntax.
+pub fn parse_str(
+    content: &str,
+    source_name: &str,
+    options: &ParseOptions,
+) -> Result<Value, String> {
+    let content = content.to_owned();
+    let source_name = source_name.to_owned();
+    let options = options.clone();
+    run_with_parser_stack(move || {
+        let params = PreprocessParams {
+            format: options.format,
+            directories: &options.copybook_dirs,
+            extensions: &options.copybook_extensions,
+            ignore_syntax_errors: options.ignore_syntax_errors,
+            resolver: options.copybook_resolver.as_deref(),
+        };
+        let mut active = vec![PathBuf::from(format!("memory://{source_name}"))];
+        let (code, source_map) =
+            preprocessor::preprocess_str(&content, &source_name, &params, &mut active)?;
+        build_ir_from_preprocessed(
+            &code,
+            &source_map,
+            Path::new(&source_name),
+            options.format,
+            options.ignore_syntax_errors,
+        )
+    })
 }
 
 /// Parse a COBOL source file into canonical IR v3 using FIXED format and strict syntax checking.
@@ -215,9 +335,20 @@ fn parse_file_inner(
         directories,
         extensions,
         ignore_syntax_errors,
+        resolver: None,
     };
     let prep = preprocessor::preprocess_file(path, &params)?;
-    let tree = cobol_runner::parse_cobol(&prep.code, ignore_syntax_errors)?;
+    build_ir_from_preprocessed(&prep.code, &prep.source_map, path, format, ignore_syntax_errors)
+}
+
+fn build_ir_from_preprocessed(
+    code: &str,
+    source_map: &SourceMap,
+    path: &Path,
+    format: SourceFormat,
+    ignore_syntax_errors: bool,
+) -> Result<Value, String> {
+    let tree = cobol_runner::parse_cobol(code, ignore_syntax_errors)?;
 
     let primary_file = path
         .file_name()
@@ -230,9 +361,9 @@ fn parse_file_inner(
         .unwrap_or("PROGRAM")
         .to_owned();
 
-    let env_asg = EnvironmentDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
-    let data_asg = DataDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
-    let proc_asg = ProcedureDivisionAsg::build_from_start(&tree, &prep.code, &prep.source_map);
+    let env_asg = EnvironmentDivisionAsg::build_from_start(&tree, code, source_map);
+    let data_asg = DataDivisionAsg::build_from_start(&tree, code, source_map);
+    let proc_asg = ProcedureDivisionAsg::build_from_start(&tree, code, source_map);
 
     let extracted_data = extract_data_division(&data_asg, &primary_file);
     if extracted_data.working_storage_bytes > i32::MAX as i64 {
@@ -257,7 +388,7 @@ fn parse_file_inner(
     );
     let audit = audit_summary.to_json();
 
-    let (program_id, id_metadata) = extract_id_division(&tree, &prep.code, &fallback_name);
+    let (program_id, id_metadata) = extract_id_division(&tree, code, &fallback_name);
     let mut ir = json!({
         "irSchemaVersion": 3,
         "format": format.as_str(),
@@ -418,4 +549,63 @@ fn build_dictionary_json(
         dictionary["sqlDeclarations"] = Value::Array(blocks);
     }
     dictionary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_in_memory_source_with_virtual_copybook_resolver() {
+        let mut resolver = MemoryCopybookResolver::new();
+        resolver.insert(
+            "ACCTCOPY",
+            "ACCTCOPY.cpy",
+            "       01 WS-ACCT-ID PIC X(8).\n",
+        );
+        let options = ParseOptions {
+            copybook_resolver: Some(Arc::new(resolver)),
+            ..ParseOptions::default()
+        };
+        let src = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. MEMTEST.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+           COPY ACCTCOPY REPLACING ==WS-ACCT-ID== BY ==WS-CUST-ID==.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           MOVE '12345678' TO WS-CUST-ID.
+           STOP RUN.
+"#;
+        let ir = parse_str(src, "MEMTEST.cbl", &options).expect("parse_str");
+        assert_eq!(ir["programId"], "MEMTEST");
+        let ws = ir["dataDictionary"]["workingStorageSection"]
+            .as_array()
+            .expect("workingStorageSection");
+        assert_eq!(ws.len(), 1);
+        assert_eq!(ws[0]["name"], "WS-CUST-ID");
+        assert_eq!(ws[0]["location"]["sourceFile"], "ACCTCOPY.cpy");
+    }
+
+    #[test]
+    fn rejects_cyclic_in_memory_copybooks() {
+        let mut resolver = MemoryCopybookResolver::new();
+        resolver.insert("LOOPA", "LOOPA.cpy", "           COPY LOOPB.\n");
+        resolver.insert("LOOPB", "LOOPB.cpy", "           COPY LOOPA.\n");
+        let options = ParseOptions {
+            copybook_resolver: Some(Arc::new(resolver)),
+            ..ParseOptions::default()
+        };
+        let src = r#"       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CYCLIC.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+           COPY LOOPA.
+       PROCEDURE DIVISION.
+       MAIN-PARA.
+           STOP RUN.
+"#;
+        let err = parse_str(src, "CYCLIC.cbl", &options).expect_err("expected cycle error");
+        assert!(err.contains("cyclic COPY"), "unexpected error: {err}");
+    }
 }
