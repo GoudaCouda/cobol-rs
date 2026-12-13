@@ -591,6 +591,14 @@ fn resolve_copybook(
     extensions: &[String],
 ) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
+    let mut seen_canonical = Vec::new();
+    let mut record = |path: PathBuf| {
+        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !seen_canonical.contains(&canon) {
+            seen_canonical.push(canon);
+            candidates.push(path);
+        }
+    };
     for dir in directories {
         if extensions.is_empty() {
             if let Ok(entries) = fs::read_dir(dir) {
@@ -602,7 +610,7 @@ fn resolve_copybook(
                             .and_then(|s| s.to_str())
                             .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
                     {
-                        candidates.push(path);
+                        record(path);
                     }
                 }
             }
@@ -616,7 +624,7 @@ fn resolve_copybook(
                 };
                 let candidate = dir.join(&filename);
                 if candidate.is_file() {
-                    candidates.push(candidate);
+                    record(candidate);
                 }
             }
         }

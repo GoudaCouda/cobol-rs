@@ -13,7 +13,8 @@ use crate::{
         DataPictureClauseContextAttrs, DataRedefinesClauseContext, DataRedefinesClauseContextAttrs,
         DataRenamesClauseContextAttrs, DataSignClauseContext, DataSignClauseContextAttrs,
         DataUsageClauseContext, DataUsageClauseContextAttrs, DataValueClauseContextAttrs,
-        DataValueIntervalContextAttrs, FileDescriptionEntryContextAttrs, FileSectionContextAttrs,
+        DataValueIntervalContextAttrs, DataValueIntervalToContextAttrs,
+        FileDescriptionEntryContextAttrs, FileSectionContextAttrs,
         LinkageSectionContextAttrs, LocalStorageSectionContextAttrs, ProgramUnitContextAttrs,
         QualifiedDataNameContextAttrs, QualifiedDataNameFormat1ContextAttrs,
         ReportDescriptionContextAttrs, ReportSectionContextAttrs, ScreenDescriptionEntryContextAttrs,
@@ -458,9 +459,13 @@ impl DataDivisionAsg {
                         .dataValueIntervalFrom()
                         .map(|f| clean_value(&clean_context_text(&*f, code)))
                         .unwrap_or_else(|| raw.clone());
-                    let thru = iv
-                        .dataValueIntervalTo()
-                        .map(|t| clean_value(&clean_context_text(&*t, code)));
+                    let thru = iv.dataValueIntervalTo().map(|t| {
+                        let text = t
+                            .literal()
+                            .map(|lit| clean_context_text(&*lit, code))
+                            .unwrap_or_else(|| clean_context_text(&*t, code));
+                        clean_value(&text)
+                    });
                     intervals.push(ValueIntervalData { raw, from, thru });
                 }
             }

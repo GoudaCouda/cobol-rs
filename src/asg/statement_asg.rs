@@ -756,9 +756,7 @@ pub fn lower_statement<'input>(
             for st in set_tos {
                 for to in st.setTo_all() {
                     details.targets.push(clean_context_text(&*to, code));
-                    let mut tgt = TypedRoleExpr::target(&*to, code);
-                    tgt.include_cond88 = false;
-                    details.target_exprs.push(tgt);
+                    details.target_exprs.push(TypedRoleExpr::target(&*to, code));
                 }
                 for val in st.setToValue_all() {
                     details.operands.push(clean_context_text(&*val, code));
@@ -768,7 +766,7 @@ pub fn lower_statement<'input>(
         } else if let Some(sb) = set.setUpDownByStatement() {
             for to in sb.setTo_all() {
                 details.targets.push(clean_context_text(&*to, code));
-                let mut tgt = TypedRoleExpr::target(&*to, code);
+                let mut tgt = TypedRoleExpr::target_also_source(&*to, code);
                 tgt.include_cond88 = false;
                 details.target_exprs.push(tgt);
             }
