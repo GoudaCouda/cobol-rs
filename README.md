@@ -2,6 +2,8 @@
 
 A fast, safe Rust COBOL-85/2002 parser, preprocessor, typed Abstract Semantic Graph (ASG) builder, and JSON IR emitter — available as both a **Rust SDK** (`cobol_rs`) and a **standalone CLI** (`cobol-rs`).
 
+Built as the parser backend for [CobolScope](https://github.com/GoudaCouda/cobolscope) ([live demo](https://goudacouda.github.io/cobolscope/)).
+
 ## Overview
 
 - **Copybooks & Preprocessing**: Full support for copybooks (`COPY`, `COPY ... REPLACING`, nested and repeated copybooks, and `EXEC SQL INCLUDE`) with configurable search directories and extensions, plus `FIXED`, `VARIABLE`, and `TANDEM` formats, multiline continuations, `REPLACE`, compiler directives, embedded `EXEC` blocks, and exact physical source-location mapping.
