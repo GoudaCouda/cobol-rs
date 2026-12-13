@@ -24,6 +24,63 @@ use preprocessor::PreprocessParams;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+/// Configuration for parsing a COBOL source file with [`parse_file_with_config`].
+#[derive(Clone, Debug)]
+pub struct ParseOptions {
+    pub format: SourceFormat,
+    pub copybook_dirs: Vec<PathBuf>,
+    pub copybook_extensions: Vec<String>,
+    pub ignore_syntax_errors: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self {
+            format: SourceFormat::Fixed,
+            copybook_dirs: Vec::new(),
+            copybook_extensions: vec![
+                "cpy".to_owned(),
+                "cbl".to_owned(),
+                "cob".to_owned(),
+                "copy".to_owned(),
+                "inc".to_owned(),
+                "txt".to_owned(),
+                String::new(),
+            ],
+            ignore_syntax_errors: false,
+        }
+    }
+}
+
+/// Parse a COBOL source file into canonical IR v3 using [`ParseOptions`].
+///
+/// # Errors
+///
+/// Returns a diagnostic on source I/O errors, missing or ambiguous copybooks,
+/// invalid syntax, or a construct outside the supported slice.
+///
+/// ```no_run
+/// use cobolscope_parser::{parse_file_with_config, ParseOptions, SourceFormat};
+/// use std::path::Path;
+///
+/// let options = ParseOptions {
+///     format: SourceFormat::Fixed,
+///     ..ParseOptions::default()
+/// };
+/// let ir = parse_file_with_config(Path::new("HELLO.cbl"), &options)?;
+/// assert_eq!(ir["irSchemaVersion"], 3);
+/// # Ok::<(), String>(())
+/// ```
+pub fn parse_file_with_config(path: &Path, options: &ParseOptions) -> Result<Value, String> {
+    parse_file_with_options(
+        path,
+        &options.copybook_dirs,
+        &options.copybook_extensions,
+        options.format,
+        options.ignore_syntax_errors,
+    )
+}
+
 /// Parse a COBOL source file into canonical IR v3 using FIXED format and strict syntax checking.
 ///
 /// # Errors

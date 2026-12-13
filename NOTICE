@@ -1,0 +1,32 @@
+cobol-rs
+Copyright 2026 Austin (GoudaCouda)
+
+This product is licensed under the Apache License, Version 2.0.
+It includes and builds upon the following third-party open-source works:
+
+1. ProLeap COBOL Parser
+   - Upstream: https://github.com/uwol/proleap-cobol-parser
+   - Fork used for grammar generation:
+     https://github.com/GoudaCouda/proleap-cobol-parser (commit 16cfafcb44d07b66e253fab5da47da9cd303d98f)
+   - Copyright (c) 2017 Ulrich Wolffgang <ulrich.wolffgang@proleap.io>
+   - License: MIT License
+   - Contribution: Original ANTLR4 COBOL-85/2002 and COBOL preprocessor grammars
+     (Cobol.g4, CobolPreprocessor.g4), preprocessor design, and ASG semantic architecture.
+
+2. ANTLR 4 & antlr4rust
+   - ANTLR 4: https://github.com/antlr/antlr4
+   - antlr4rust: https://github.com/rrevenantt/antlr4rust / https://github.com/antlr4rust/antlr4 (v0.6.0)
+   - Copyright (c) 2012-2022 The ANTLR Project & antlr4rust contributors
+   - License: BSD-3-Clause License
+   - Contribution: Rust lexer/parser code generation and runtime library.
+
+3. Serde & serde_json
+   - https://github.com/serde-rs/serde
+   - https://github.com/serde-rs/json
+   - License: Dual-licensed under MIT or Apache-2.0
+   - Contribution: Canonical JSON IR v3 serialization.
+
+External Verification Corpora (NOT bundled in this repository):
+- IBM CICS Banking Sample Application ("Bank of Z", EPL-2.0):
+  https://github.com/cicsdev/cics-banking-sample-application-cbsa
+- NIST COBOL 85 Compiler Validation System (CCVS / nistcobol85, Public Domain)

@@ -2,6 +2,9 @@
 name = "cobol-grammar"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
+description = "Generated ANTLR4 Rust lexers and parsers for ProLeap COBOL and COBOL preprocessor grammars"
+repository = "https://github.com/GoudaCouda/cobol-rs"
 publish = false
 
 [dependencies]
