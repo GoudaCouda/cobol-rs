@@ -1,14 +1,14 @@
 # cobol-rs
 
-A fast, safe Rust COBOL-85/2002 parser, preprocessor, typed Abstract Semantic Graph (ASG) builder, and JSON IR emitter — available as both a **Rust SDK** (`cobol_rs`) and a **standalone CLI** (`cobol-rs`).
+**cobol-rs** is a fast, memory-safe Rust COBOL-85/2002 preprocessor, ANTLR4 parser, typed Abstract Semantic Graph (ASG) builder, and JSON IR emitter — available as a **Rust SDK** (`cobol_rs`), a **standalone CLI** (`cobol-rs`), and a **`wasm32-unknown-unknown` WebAssembly module** (`cobol_rs.wasm`).
 
-> If you're looking for an **end-to-end analysis and visualization tool**, check out [**CobolScope**](https://github.com/GoudaCouda/cobolscope) — built on top of `cobol-rs` to generate interactive procedure call graphs, binary memory data dictionaries, dead-code reachability reports, and JCL pipeline portals ([live demo](https://goudacouda.github.io/cobolscope/)).
+> Looking for an **end-to-end documentation portal and visualizer**? Check out [**CobolScope**](https://github.com/GoudaCouda/cobolscope) — built on `cobol-rs` to generate interactive procedure call graphs, Level 3 flowcharts, binary memory dictionaries, dead-code reachability reports, and JCL pipeline portals ([live browser demo](https://goudacouda.github.io/cobolscope/)).
 
 ## Features
 
-- **Copybooks & Preprocessing**: Full support for copybooks (`COPY`, `COPY ... REPLACING`, nested and repeated copybooks, and `EXEC SQL INCLUDE`) with configurable search directories and extensions, plus `FIXED`, `VARIABLE`, and `TANDEM` formats, multiline continuations, `REPLACE`, compiler directives, embedded `EXEC` blocks, and exact physical source-location mapping.
+- **Copybooks & Preprocessing**: Full support for copybooks (`COPY`, `COPY ... REPLACING`, nested and repeated copybooks, and `EXEC SQL INCLUDE`) with configurable search directories and in-memory copybook resolution, plus `FIXED`, `VARIABLE`, and `TANDEM` formats, multiline continuations, `REPLACE`, compiler directives, embedded `EXEC` blocks, and exact physical source-location mapping.
 - **Typed ASG & Analysis**: Lowers Environment, Data, and Procedure Divisions into a typed ASG with memory-offset layout, scoped symbol resolution, control-flow analysis, and graph auditing.
-- **SDK & CLI**: Embed directly in Rust applications via `cobol_rs`, or invoke the standalone `cobol-rs` executable in single-file or batch manifest mode.
+- **SDK, CLI & WebAssembly (`wasm32`)**: Embed directly in Rust via `cobol_rs`, invoke the standalone `cobol-rs` executable in single-file or batch `--manifest` mode, or compile with `--features wasm` for zero-backend browser parsing (`parse_cobol`).
 
 ## Installation
 
