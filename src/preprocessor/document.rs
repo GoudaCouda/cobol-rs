@@ -517,6 +517,7 @@ impl<'a> DocumentListener<'a> {
         content: &str,
         child_map: &SourceMap,
         include_path: &Path,
+        directive_line: usize,
         orig_stop_line: usize,
     ) {
         if self.contexts.len() == 1 {
@@ -526,6 +527,7 @@ impl<'a> DocumentListener<'a> {
             } else {
                 1 + content.bytes().filter(|&b| b == b'\n').count()
             };
+            let first_entry = self.source_map.entries.len();
             if !child_map.entries.is_empty() {
                 self.source_map.splice_child(prep_child_start, child_map);
             } else if child_lines > 0 {
@@ -540,6 +542,9 @@ impl<'a> DocumentListener<'a> {
                     1,
                     child_lines,
                 );
+            }
+            for entry in &mut self.source_map.entries[first_entry..] {
+                entry.include_line = Some(directive_line);
             }
             self.ctx_mut().write(content);
             self.prep_chunk_start = prep_child_start + child_lines;
@@ -926,6 +931,7 @@ impl<'a, 'input> CobolPreprocessorListener<'input> for DocumentListener<'a> {
                             &include_content,
                             &child_map,
                             &include_path,
+                            resolved_line,
                             orig_copy_stop,
                         );
                         return;
@@ -1036,7 +1042,7 @@ impl<'a, 'input> CobolPreprocessorListener<'input> for DocumentListener<'a> {
         let content = self.pop().output;
 
         let orig_copy_stop = ctx.stop().get_line() as usize;
-        self.emit_included_content(&content, &child_map, &copy_path, orig_copy_stop);
+        self.emit_included_content(&content, &child_map, &copy_path, resolved_line, orig_copy_stop);
     }
 
     fn exit_startRule(&mut self, _ctx: &StartRuleContext<'input>) {

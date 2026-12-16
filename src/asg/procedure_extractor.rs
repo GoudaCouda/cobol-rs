@@ -1,3 +1,6 @@
+mod resolved;
+pub use resolved::{resolved_blocks, Operation, ResolvedBlock, ResolvedStatement, SqlHost};
+
 use super::{
     data_extractor::ExtractedDataDivision,
     expr::ExprCallsAsg,
@@ -22,6 +25,7 @@ pub struct ExtractedProcedureDivision {
 
 #[derive(Clone, Debug)]
 struct StatementIr {
+    open_files: Vec<(super::statement_asg::OpenMode, String)>,
     stmt_type: String,
     operation: Option<String>,
     target: Option<String>,
@@ -80,6 +84,17 @@ struct StatementIr {
     location: super::SourceLocation,
 }
 
+fn file_records(data: &ExtractedDataDivision) -> HashMap<String, Vec<String>> {
+    let mut file_to_record_ids: HashMap<String, Vec<String>> = HashMap::new();
+    for (fd_name, _, records) in &data.file_section {
+        let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+        if !ids.is_empty() {
+            file_to_record_ids.insert(fd_name.trim().to_ascii_uppercase(), ids);
+        }
+    }
+    file_to_record_ids
+}
+
 pub fn extract_procedure_division(
     asg: &ProcedureDivisionAsg,
     data: &ExtractedDataDivision,
@@ -106,13 +121,7 @@ pub fn extract_procedure_division(
         .as_deref()
         .and_then(|g| data.symbol_table.resolve_expr(g).map(|r| r.field_id));
 
-    let mut file_to_record_ids: HashMap<String, Vec<String>> = HashMap::new();
-    for (fd_name, _, records) in &data.file_section {
-        let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
-        if !ids.is_empty() {
-            file_to_record_ids.insert(fd_name.trim().to_ascii_uppercase(), ids);
-        }
-    }
+    let file_to_record_ids = file_records(data);
 
     let mut total_statements = 0usize;
     for s in &asg.top_level_statements {
@@ -539,6 +548,7 @@ fn map_statement(
     };
 
     StatementIr {
+        open_files: stmt.details.open_files.clone(),
         stmt_type: stmt.stmt_type.clone(),
         operation: stmt.details.operation.clone(),
         target: stmt.details.target.clone(),

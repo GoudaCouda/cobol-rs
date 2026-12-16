@@ -5,6 +5,9 @@ use super::{
 };
 use crate::{
     grammar::cobolparser::{
+        OpenStatementContextAttrs, OpenInputStatementContextAttrs, OpenInputContextAttrs,
+        OpenOutputStatementContextAttrs, OpenOutputContextAttrs, OpenIOStatementContextAttrs,
+        OpenExtendStatementContextAttrs,
         AcceptStatementContextAttrs, AddCorrespondingStatementContextAttrs,
         AddStatementContextAttrs, AddToGivingStatementContextAttrs, AddToStatementContextAttrs,
         AtEndPhraseContextAttrs, CallByContentPhraseContextAttrs, CallByReferencePhraseContextAttrs,
@@ -160,8 +163,17 @@ impl TypedRoleExpr {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenMode {
+    Input,
+    Output,
+    InputOutput,
+    Extend,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct StatementDetails {
+    pub open_files: Vec<(OpenMode, String)>,
     pub operation: Option<String>,
     pub target: Option<String>,
     pub thru: Option<String>,
@@ -731,6 +743,26 @@ pub fn lower_statement<'input>(
         "DELETE"
     } else if let Some(op) = ctx.openStatement() {
         details.operation = Some("OPEN".to_owned());
+        for group in op.openInputStatement_all() {
+            for file in group.openInput_all().iter().filter_map(|arg| arg.fileName()) {
+                details.open_files.push((OpenMode::Input, file.get_text()));
+            }
+        }
+        for group in op.openOutputStatement_all() {
+            for file in group.openOutput_all().iter().filter_map(|arg| arg.fileName()) {
+                details.open_files.push((OpenMode::Output, file.get_text()));
+            }
+        }
+        for group in op.openIOStatement_all() {
+            for file in group.fileName_all() {
+                details.open_files.push((OpenMode::InputOutput, file.get_text()));
+            }
+        }
+        for group in op.openExtendStatement_all() {
+            for file in group.fileName_all() {
+                details.open_files.push((OpenMode::Extend, file.get_text()));
+            }
+        }
         details.expression = Some(raw_text.clone());
         details.source_exprs.push(TypedRoleExpr::source_no_lits(&*op, code));
         "OPEN"

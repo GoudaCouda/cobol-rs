@@ -150,6 +150,17 @@ impl SymbolTable {
         })
     }
 
+    /// Resolve a qualified identifier only when there is exactly one matching declaration.
+    pub fn unique_field_id(&self, chain: &[&str]) -> Option<&str> {
+        let indices = self.by_name.get(&chain.first()?.to_ascii_uppercase())?;
+        let qualifiers: Vec<_> = chain[1..].iter().map(|q| q.to_ascii_uppercase()).collect();
+        let mut matches = indices.iter().map(|&i| &self.entries[i]).filter(|entry| {
+            qualifiers.is_empty() || matches_ancestor_subsequence(&entry.ancestor_names_upper, &qualifiers)
+        });
+        let entry = matches.next()?;
+        matches.next().is_none().then_some(entry.field_id.as_str())
+    }
+
     pub fn resolve_expr(&self, expr: &str) -> Option<ResolvedSymbol> {
         let words: Vec<&str> = expr.split_whitespace().collect();
         if words.len() >= 3

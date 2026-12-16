@@ -5,6 +5,8 @@ pub struct SourceMapEntry {
     pub source_file: String,
     pub orig_start_line: usize,
     pub orig_end_line: usize,
+    /// Directive in the primary file that caused this expansion.
+    pub include_line: Option<usize>,
 }
 
 impl SourceMapEntry {
@@ -18,6 +20,7 @@ pub struct ResolvedLocation {
     pub source_file: String,
     pub line: usize,
     pub column: usize,
+    pub include_line: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,6 +57,7 @@ impl SourceMap {
                 source_file: file,
                 orig_start_line,
                 orig_end_line,
+                include_line: None,
             });
         }
     }
@@ -134,6 +138,7 @@ impl SourceMap {
         if self.entries.is_empty() {
             return ResolvedLocation {
                 source_file: self.primary_source_file.clone(),
+                include_line: None,
                 line: prep_line,
                 column: prep_column,
             };
@@ -151,6 +156,7 @@ impl SourceMap {
             } else {
                 return ResolvedLocation {
                     source_file: entry.source_file.clone(),
+                    include_line: entry.include_line,
                     line: entry.resolve_line(prep_line),
                     column: prep_column,
                 };
@@ -161,6 +167,7 @@ impl SourceMap {
             let first = &self.entries[0];
             return ResolvedLocation {
                 source_file: first.source_file.clone(),
+                include_line: None,
                 line: first.orig_start_line,
                 column: prep_column,
             };
@@ -174,6 +181,7 @@ impl SourceMap {
         };
         ResolvedLocation {
             source_file: last.source_file.clone(),
+            include_line: None,
             line: clamped_line.max(1),
             column: prep_column,
         }

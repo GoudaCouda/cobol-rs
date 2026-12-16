@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceLocation {
+    /// Primary COPY or SQL INCLUDE line, including for nested expansions.
+    pub include_line: Option<usize>,
     pub start_line: usize,
     pub end_line: usize,
     pub start_column: usize,
@@ -38,6 +40,7 @@ impl SourceLocation {
             let start_loc = source_map.resolve(p_start_line, p_start_col);
             let end_loc = source_map.resolve(p_end_line, p_end_col);
             Self {
+                include_line: start_loc.include_line,
                 start_line: start_loc.line,
                 end_line: end_loc.line,
                 start_column: start_loc.column,
@@ -50,6 +53,7 @@ impl SourceLocation {
             }
         } else {
             Self {
+                include_line: None,
                 start_line: p_start_line,
                 end_line: p_end_line,
                 start_column: p_start_col,
