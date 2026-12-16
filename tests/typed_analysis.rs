@@ -119,3 +119,30 @@ fn typed_operands_cover_entry_branches_and_unresolved_hosts() {
     assert_eq!(hosts[2].name, "MISSING");
     assert!(hosts[2].field_id.is_none());
 }
+
+#[test]
+fn corresponding_is_a_statement_modifier() {
+    let p = analyze_str(
+        "       IDENTIFICATION DIVISION.
+       PROGRAM-ID. MODIFIERS.
+       PROCEDURE DIVISION.
+           ADD CORRESPONDING FROM-REC TO TO-REC
+           SUBTRACT CORRESPONDING FROM-REC FROM TO-REC
+           MOVE CORRESPONDING FROM-REC TO TO-REC
+           MOVE FROM-REC TO TO-REC
+           GOBACK.",
+        "mod.cbl",
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let data = extract_data_division(&p.data, "mod.cbl");
+    let entry = resolved_blocks(&p.procedure, &data).next().unwrap();
+    assert_eq!(
+        entry
+            .statements
+            .iter()
+            .map(|s| s.corresponding)
+            .collect::<Vec<_>>(),
+        [true, true, true, false, false]
+    );
+}

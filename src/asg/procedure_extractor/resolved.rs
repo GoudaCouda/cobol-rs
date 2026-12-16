@@ -28,7 +28,6 @@ pub enum Operation {
         rewrite: bool,
     },
     Move {
-        corresponding: bool,
         reference_modified: bool,
     },
     Call,
@@ -41,6 +40,8 @@ pub enum Operation {
 #[derive(Debug)]
 pub struct ResolvedStatement {
     pub verb: String,
+    /// MOVE, ADD and SUBTRACT can all use name-based group correspondence.
+    pub corresponding: bool,
     pub operation: Operation,
     pub location: SourceLocation,
     pub source_field_ids: Vec<String>,
@@ -116,7 +117,6 @@ fn resolve(stmt: &StatementIr, symbols: &SymbolTable) -> ResolvedStatement {
             rewrite: stmt.stmt_type == "REWRITE",
         },
         "MOVE" => Operation::Move {
-            corresponding: stmt.is_corresponding,
             reference_modified: !stmt.ref_modifications.is_empty(),
         },
         "CALL" => Operation::Call,
@@ -130,6 +130,7 @@ fn resolve(stmt: &StatementIr, symbols: &SymbolTable) -> ResolvedStatement {
     };
     ResolvedStatement {
         verb: stmt.stmt_type.clone(),
+        corresponding: stmt.is_corresponding,
         operation,
         location: stmt.location.clone(),
         source_field_ids: stmt.source_field_ids.clone(),
