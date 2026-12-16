@@ -5,54 +5,55 @@ use super::{
 };
 use crate::{
     grammar::cobolparser::{
-        OpenStatementContextAttrs, OpenInputStatementContextAttrs, OpenInputContextAttrs,
-        OpenOutputStatementContextAttrs, OpenOutputContextAttrs, OpenIOStatementContextAttrs,
-        OpenExtendStatementContextAttrs,
         AcceptStatementContextAttrs, AddCorrespondingStatementContextAttrs,
         AddStatementContextAttrs, AddToGivingStatementContextAttrs, AddToStatementContextAttrs,
-        AtEndPhraseContextAttrs, CallByContentPhraseContextAttrs, CallByReferencePhraseContextAttrs,
-        CallByValuePhraseContextAttrs, CallGivingPhraseContextAttrs, CallStatementContextAttrs,
-        CallUsingParameterContextAttrs, CallUsingPhraseContextAttrs, ComputeStatementContextAttrs, ComputeStoreContextAttrs,
+        AtEndPhraseContextAttrs, CallByContentPhraseContextAttrs,
+        CallByReferencePhraseContextAttrs, CallByValuePhraseContextAttrs,
+        CallGivingPhraseContextAttrs, CallStatementContextAttrs, CallUsingParameterContextAttrs,
+        CallUsingPhraseContextAttrs, ComputeStatementContextAttrs, ComputeStoreContextAttrs,
         DeleteStatementContextAttrs, DisplayStatementContextAttrs,
         DivideByGivingStatementContextAttrs, DivideGivingContextAttrs, DivideGivingPhraseContext,
         DivideGivingPhraseContextAttrs, DivideIntoContextAttrs,
         DivideIntoGivingStatementContextAttrs, DivideIntoStatementContextAttrs,
         DivideStatementContextAttrs, EntryStatementContextAttrs, EvaluateStatementContextAttrs,
         EvaluateWhenOtherContextAttrs, EvaluateWhenPhraseContextAttrs,
-        ExecCicsStatementContextAttrs, ExecSqlStatementContextAttrs, GoToStatementContextAttrs, GoToStatementSimpleContextAttrs,
-        IdentifierContext, IfElseContextAttrs, IfStatementContextAttrs, IfThenContextAttrs,
+        ExecCicsStatementContextAttrs, ExecSqlStatementContextAttrs, ExitStatementContextAttrs,
+        GoToStatementContextAttrs, GoToStatementSimpleContextAttrs, IdentifierContext,
+        IfElseContextAttrs, IfStatementContextAttrs, IfThenContextAttrs,
         InitializeStatementContextAttrs, InspectForContextAttrs, InspectStatementContextAttrs,
         InspectTallyingPhraseContextAttrs, InspectTallyingReplacingPhraseContextAttrs,
-        InvalidKeyPhraseContextAttrs, LiteralContext,
-        MoveCorrespondingToStatementContextAttrs, MoveStatementContextAttrs,
-        MoveToSendingAreaContextAttrs, MoveToStatementContextAttrs, MultiplyGivingContextAttrs, MultiplyGivingResultContextAttrs,
-        MultiplyRegularContextAttrs, MultiplyRegularOperandContextAttrs,
-        MultiplyStatementContextAttrs, NotAtEndPhraseContextAttrs,
-        NotInvalidKeyPhraseContextAttrs, NotOnExceptionClauseContextAttrs,
-        NotOnOverflowPhraseContextAttrs, NotOnSizeErrorPhraseContextAttrs,
-        OnExceptionClauseContextAttrs, OnOverflowPhraseContextAttrs,
-        OnSizeErrorPhraseContextAttrs, PerformInlineStatementContextAttrs,
-        PerformProcedureStatementContextAttrs, PerformStatementContextAttrs,
-        PerformTypeContext, PerformTypeContextAttrs, ReadIntoContextAttrs, ReadKeyContextAttrs,
+        InvalidKeyPhraseContextAttrs, LiteralContext, MoveCorrespondingToStatementContextAttrs,
+        MoveStatementContextAttrs, MoveToSendingAreaContextAttrs, MoveToStatementContextAttrs,
+        MultiplyGivingContextAttrs, MultiplyGivingResultContextAttrs, MultiplyRegularContextAttrs,
+        MultiplyRegularOperandContextAttrs, MultiplyStatementContextAttrs,
+        NotAtEndPhraseContextAttrs, NotInvalidKeyPhraseContextAttrs,
+        NotOnExceptionClauseContextAttrs, NotOnOverflowPhraseContextAttrs,
+        NotOnSizeErrorPhraseContextAttrs, OnExceptionClauseContextAttrs,
+        OnOverflowPhraseContextAttrs, OnSizeErrorPhraseContextAttrs,
+        OpenExtendStatementContextAttrs, OpenIOStatementContextAttrs, OpenInputContextAttrs,
+        OpenInputStatementContextAttrs, OpenOutputContextAttrs, OpenOutputStatementContextAttrs,
+        OpenStatementContextAttrs, PerformInlineStatementContextAttrs,
+        PerformProcedureStatementContextAttrs, PerformStatementContextAttrs, PerformTypeContext,
+        PerformTypeContextAttrs, ReadIntoContextAttrs, ReadKeyContextAttrs,
         ReadStatementContextAttrs, ReceiveIntoStatementContextAttrs, ReceiveNoDataContextAttrs,
         ReceiveStatementContextAttrs, ReceiveWithDataContextAttrs, RewriteFromContextAttrs,
         RewriteStatementContextAttrs, SearchStatementContextAttrs, SearchWhenContextAttrs,
         SetStatementContextAttrs, SetToStatementContextAttrs, SetUpDownByStatementContextAttrs,
         StartStatementContextAttrs, StatementContext, StatementContextAttrs,
-        StringIntoPhraseContextAttrs, StringSendingPhraseContextAttrs,
+        StopStatementContextAttrs, StringIntoPhraseContextAttrs, StringSendingPhraseContextAttrs,
         StringStatementContextAttrs, StringWithPointerPhraseContextAttrs,
         SubtractCorrespondingStatementContextAttrs, SubtractFromGivingStatementContextAttrs,
-        SubtractFromStatementContextAttrs, SubtractGivingContextAttrs,
-        SubtractMinuendContextAttrs, SubtractMinuendCorrespondingContextAttrs,
-        SubtractStatementContextAttrs, UnstringCountInContextAttrs,
-        UnstringDelimiterInContextAttrs, UnstringIntoContextAttrs, UnstringIntoPhraseContextAttrs,
-        UnstringSendingPhraseContextAttrs, UnstringStatementContextAttrs,
-        UnstringTallyingPhraseContextAttrs, UnstringWithPointerPhraseContextAttrs,
-        WriteFromPhraseContextAttrs, WriteStatementContextAttrs,
+        SubtractFromStatementContextAttrs, SubtractGivingContextAttrs, SubtractMinuendContextAttrs,
+        SubtractMinuendCorrespondingContextAttrs, SubtractStatementContextAttrs,
+        UnstringCountInContextAttrs, UnstringDelimiterInContextAttrs, UnstringIntoContextAttrs,
+        UnstringIntoPhraseContextAttrs, UnstringSendingPhraseContextAttrs,
+        UnstringStatementContextAttrs, UnstringTallyingPhraseContextAttrs,
+        UnstringWithPointerPhraseContextAttrs, WriteFromPhraseContextAttrs,
+        WriteStatementContextAttrs,
     },
     preprocessor::SourceMap,
 };
-use antlr4rust::tree::ParseTree;
+use antlr4rust::tree::{ParseTree, Tree};
 
 #[derive(Clone, Debug)]
 pub struct WhenBranchAsg {
@@ -171,9 +172,25 @@ pub enum OpenMode {
     Extend,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StopKind {
+    Run,
+    Literal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExitKind {
+    Plain,
+    Program,
+    Other,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct StatementDetails {
     pub open_files: Vec<(OpenMode, String)>,
+    pub stop_kind: Option<StopKind>,
+    pub exit_kind: Option<ExitKind>,
+    pub cics_commands: Vec<String>,
     pub operation: Option<String>,
     pub target: Option<String>,
     pub thru: Option<String>,
@@ -316,7 +333,9 @@ pub fn lower_statement<'input>(
             details.corresponding_text = Some(clean_context_text(&*mc, code));
             if let Some(send) = mc.moveCorrespondingToSendingArea() {
                 details.from_expr = Some(clean_context_text(&*send, code));
-                details.source_exprs.push(TypedRoleExpr::source(&*send, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::source(&*send, code));
             }
             for id in mc.identifier_all() {
                 details.to_targets.push(clean_context_text(&*id, code));
@@ -356,7 +375,9 @@ pub fn lower_statement<'input>(
     } else if let Some(ifs) = ctx.ifStatement() {
         if let Some(cond) = ifs.condition() {
             details.condition = Some(clean_context_text(&*cond, code));
-            details.source_exprs.push(TypedRoleExpr::condition(&*cond, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::condition(&*cond, code));
         }
         if let Some(then_ctx) = ifs.ifThen() {
             details.then_statements = then_ctx
@@ -377,18 +398,24 @@ pub fn lower_statement<'input>(
         let mut subjects = Vec::new();
         if let Some(sel) = eval.evaluateSelect() {
             subjects.push(clean_context_text(&*sel, code));
-            details.source_exprs.push(TypedRoleExpr::source(&*sel, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::source(&*sel, code));
         }
         for also in eval.evaluateAlsoSelect_all() {
             subjects.push(clean_context_text(&*also, code));
-            details.source_exprs.push(TypedRoleExpr::source(&*also, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::source(&*also, code));
         }
         details.operands = subjects;
         for wp in eval.evaluateWhenPhrase_all() {
             let mut conditions = Vec::new();
             for w in wp.evaluateWhen_all() {
                 conditions.push(clean_context_text(&*w, code));
-                details.source_exprs.push(TypedRoleExpr::condition(&*w, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::condition(&*w, code));
             }
             let statements = wp
                 .statement_all()
@@ -413,11 +440,15 @@ pub fn lower_statement<'input>(
             details.program = Some(clean_context_text(&*lit, code));
         } else if let Some(id) = call.identifier() {
             details.program = Some(clean_context_text(&*id, code));
-            details.source_exprs.push(TypedRoleExpr::source_no_lits(&*id, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::source_no_lits(&*id, code));
         }
         if let Some(using_p) = call.callUsingPhrase() {
             for param in using_p.callUsingParameter_all() {
-                details.using_parameters.push(clean_context_text(&*param, code));
+                details
+                    .using_parameters
+                    .push(clean_context_text(&*param, code));
                 if let Some(br) = param.callByReferencePhrase() {
                     for item in br.callByReference_all() {
                         details.call_args.push(CallArgAsg {
@@ -456,12 +487,13 @@ pub fn lower_statement<'input>(
                 .identifier()
                 .map(|id| clean_context_text(&*id, code))
                 .unwrap_or_else(|| clean_context_text(&*giv, code));
-            details.target_exprs.push(TypedRoleExpr::target(&*giv, code));
+            details
+                .target_exprs
+                .push(TypedRoleExpr::target(&*giv, code));
             details.giving = Some(giving_text);
         }
         if let Some(p) = call.onOverflowPhrase() {
-            details.on_overflow_statements =
-                lower_statements(&p.statement_all(), code, source_map);
+            details.on_overflow_statements = lower_statements(&p.statement_all(), code, source_map);
         }
         if let Some(on_ex) = call.onExceptionClause() {
             details.on_exception_statements = on_ex
@@ -486,7 +518,9 @@ pub fn lower_statement<'input>(
             }
         } else if let Some(dep) = gt.goToDependingOnStatement() {
             details.depending_on = Some(clean_context_text(&*dep, code));
-            details.source_exprs.push(TypedRoleExpr::source_no_lits(&*dep, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::source_no_lits(&*dep, code));
         }
         "GO_TO"
     } else if let Some(disp) = ctx.displayStatement() {
@@ -518,7 +552,9 @@ pub fn lower_statement<'input>(
         }
         if let Some(expr) = comp.arithmeticExpression() {
             details.expression = Some(clean_context_text(&*expr, code));
-            details.source_exprs.push(TypedRoleExpr::source(&*expr, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::source(&*expr, code));
         }
         lower_size_error_phrases!(comp, details, code, source_map);
         "COMPUTE"
@@ -532,7 +568,9 @@ pub fn lower_statement<'input>(
             }
             for t in add_to.addTo_all() {
                 details.targets.push(clean_context_text(&*t, code));
-                details.target_exprs.push(TypedRoleExpr::target_also_source(&*t, code));
+                details
+                    .target_exprs
+                    .push(TypedRoleExpr::target_also_source(&*t, code));
             }
         } else if let Some(add_giving) = add.addToGivingStatement() {
             details.is_giving = true;
@@ -552,11 +590,15 @@ pub fn lower_statement<'input>(
             details.is_corresponding = true;
             if let Some(from_id) = add_corr.identifier() {
                 details.operands.push(clean_context_text(&*from_id, code));
-                details.source_exprs.push(TypedRoleExpr::source(&*from_id, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::source(&*from_id, code));
             }
             if let Some(to_id) = add_corr.addTo() {
                 details.targets.push(clean_context_text(&*to_id, code));
-                details.target_exprs.push(TypedRoleExpr::target_also_source(&*to_id, code));
+                details
+                    .target_exprs
+                    .push(TypedRoleExpr::target_also_source(&*to_id, code));
             }
         }
         lower_size_error_phrases!(add, details, code, source_map);
@@ -572,7 +614,9 @@ pub fn lower_statement<'input>(
             for m in sf.subtractMinuend_all() {
                 if let Some(id) = m.identifier() {
                     details.targets.push(clean_context_text(&*id, code));
-                    details.target_exprs.push(TypedRoleExpr::target_also_source(&*id, code));
+                    details
+                        .target_exprs
+                        .push(TypedRoleExpr::target_also_source(&*id, code));
                 }
             }
         } else if let Some(sfg) = sub.subtractFromGivingStatement() {
@@ -600,7 +644,9 @@ pub fn lower_statement<'input>(
             if let Some(mc) = sc.subtractMinuendCorresponding() {
                 if let Some(q) = mc.qualifiedDataName() {
                     details.targets.push(clean_context_text(&*q, code));
-                    details.target_exprs.push(TypedRoleExpr::target_also_source(&*q, code));
+                    details
+                        .target_exprs
+                        .push(TypedRoleExpr::target_also_source(&*q, code));
                 }
             }
         }
@@ -614,7 +660,9 @@ pub fn lower_statement<'input>(
             details.source_exprs.push(TypedRoleExpr::source(&*id, code));
         } else if let Some(lit) = mul.literal() {
             details.operands.push(clean_context_text(&*lit, code));
-            details.source_exprs.push(TypedRoleExpr::source(&*lit, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::source(&*lit, code));
         }
         if let Some(mg) = mul.multiplyGiving() {
             details.is_giving = true;
@@ -632,7 +680,9 @@ pub fn lower_statement<'input>(
             for op in mr.multiplyRegularOperand_all() {
                 if let Some(id) = op.identifier() {
                     details.targets.push(clean_context_text(&*id, code));
-                    details.target_exprs.push(TypedRoleExpr::target_also_source(&*id, code));
+                    details
+                        .target_exprs
+                        .push(TypedRoleExpr::target_also_source(&*id, code));
                 }
             }
         }
@@ -646,7 +696,9 @@ pub fn lower_statement<'input>(
             details.source_exprs.push(TypedRoleExpr::source(&*id, code));
         } else if let Some(lit) = div.literal() {
             details.operands.push(clean_context_text(&*lit, code));
-            details.source_exprs.push(TypedRoleExpr::source(&*lit, code));
+            details
+                .source_exprs
+                .push(TypedRoleExpr::source(&*lit, code));
         }
         if let Some(sub) = div.divideIntoGivingStatement() {
             apply_divide_giving(
@@ -668,13 +720,17 @@ pub fn lower_statement<'input>(
             for into in sub.divideInto_all() {
                 if let Some(id) = into.identifier() {
                     details.targets.push(clean_context_text(&*id, code));
-                    details.target_exprs.push(TypedRoleExpr::target_also_source(&*id, code));
+                    details
+                        .target_exprs
+                        .push(TypedRoleExpr::target_also_source(&*id, code));
                 }
             }
         }
         if let Some(rem) = div.divideRemainder() {
             details.remainder = Some(clean_context_text(&*rem, code));
-            details.target_exprs.push(TypedRoleExpr::target(&*rem, code));
+            details
+                .target_exprs
+                .push(TypedRoleExpr::target(&*rem, code));
         }
         lower_size_error_phrases!(div, details, code, source_map);
         "DIVIDE"
@@ -692,7 +748,9 @@ pub fn lower_statement<'input>(
         if let Some(rk) = read.readKey() {
             if let Some(q) = rk.qualifiedDataName() {
                 details.key = Some(clean_context_text(&*q, code));
-                details.source_exprs.push(TypedRoleExpr::source_no_lits(&*q, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::source_no_lits(&*q, code));
             }
         }
         lower_key_phrases!(read, details, code, source_map);
@@ -702,16 +760,22 @@ pub fn lower_statement<'input>(
         details.operation = Some("WRITE".to_owned());
         if let Some(rec) = write.recordName() {
             let rec_name = clean_context_text(&*rec, code);
-            details.target_exprs.push(TypedRoleExpr::target(&*rec, code));
+            details
+                .target_exprs
+                .push(TypedRoleExpr::target(&*rec, code));
             details.record = Some(rec_name);
         }
         if let Some(wf) = write.writeFromPhrase() {
             if let Some(id) = wf.identifier() {
                 details.from_expr = Some(clean_context_text(&*id, code));
-                details.source_exprs.push(TypedRoleExpr::source_no_lits(&*id, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::source_no_lits(&*id, code));
             } else if let Some(lit) = wf.literal() {
                 details.from_expr = Some(clean_context_text(&*lit, code));
-                details.source_exprs.push(TypedRoleExpr::source(&*lit, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::source(&*lit, code));
             }
         }
         lower_key_phrases!(write, details, code, source_map);
@@ -721,13 +785,17 @@ pub fn lower_statement<'input>(
         details.expression = Some(raw_text.clone());
         if let Some(rec) = rew.recordName() {
             let rec_name = clean_context_text(&*rec, code);
-            details.target_exprs.push(TypedRoleExpr::target(&*rec, code));
+            details
+                .target_exprs
+                .push(TypedRoleExpr::target(&*rec, code));
             details.record = Some(rec_name);
         }
         if let Some(rf) = rew.rewriteFrom() {
             if let Some(id) = rf.identifier() {
                 details.from_expr = Some(clean_context_text(&*id, code));
-                details.source_exprs.push(TypedRoleExpr::source_no_lits(&*id, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::source_no_lits(&*id, code));
             }
         }
         lower_key_phrases!(rew, details, code, source_map);
@@ -738,24 +806,36 @@ pub fn lower_statement<'input>(
         if let Some(f) = del.fileName() {
             details.file = Some(f.get_text());
         }
-        details.source_exprs.push(TypedRoleExpr::source_no_lits(&*del, code));
+        details
+            .source_exprs
+            .push(TypedRoleExpr::source_no_lits(&*del, code));
         lower_key_phrases!(del, details, code, source_map);
         "DELETE"
     } else if let Some(op) = ctx.openStatement() {
         details.operation = Some("OPEN".to_owned());
         for group in op.openInputStatement_all() {
-            for file in group.openInput_all().iter().filter_map(|arg| arg.fileName()) {
+            for file in group
+                .openInput_all()
+                .iter()
+                .filter_map(|arg| arg.fileName())
+            {
                 details.open_files.push((OpenMode::Input, file.get_text()));
             }
         }
         for group in op.openOutputStatement_all() {
-            for file in group.openOutput_all().iter().filter_map(|arg| arg.fileName()) {
+            for file in group
+                .openOutput_all()
+                .iter()
+                .filter_map(|arg| arg.fileName())
+            {
                 details.open_files.push((OpenMode::Output, file.get_text()));
             }
         }
         for group in op.openIOStatement_all() {
             for file in group.fileName_all() {
-                details.open_files.push((OpenMode::InputOutput, file.get_text()));
+                details
+                    .open_files
+                    .push((OpenMode::InputOutput, file.get_text()));
             }
         }
         for group in op.openExtendStatement_all() {
@@ -764,12 +844,16 @@ pub fn lower_statement<'input>(
             }
         }
         details.expression = Some(raw_text.clone());
-        details.source_exprs.push(TypedRoleExpr::source_no_lits(&*op, code));
+        details
+            .source_exprs
+            .push(TypedRoleExpr::source_no_lits(&*op, code));
         "OPEN"
     } else if let Some(cl) = ctx.closeStatement() {
         details.operation = Some("CLOSE".to_owned());
         details.expression = Some(raw_text.clone());
-        details.source_exprs.push(TypedRoleExpr::source_no_lits(&*cl, code));
+        details
+            .source_exprs
+            .push(TypedRoleExpr::source_no_lits(&*cl, code));
         "CLOSE"
     } else if let Some(st) = ctx.startStatement() {
         details.operation = Some("START".to_owned());
@@ -777,7 +861,9 @@ pub fn lower_statement<'input>(
         if let Some(f) = st.fileName() {
             details.file = Some(f.get_text());
         }
-        details.source_exprs.push(TypedRoleExpr::source_no_lits(&*st, code));
+        details
+            .source_exprs
+            .push(TypedRoleExpr::source_no_lits(&*st, code));
         lower_key_phrases!(st, details, code, source_map);
         "START"
     } else if let Some(set) = ctx.setStatement() {
@@ -792,7 +878,9 @@ pub fn lower_statement<'input>(
                 }
                 for val in st.setToValue_all() {
                     details.operands.push(clean_context_text(&*val, code));
-                    details.source_exprs.push(TypedRoleExpr::source(&*val, code));
+                    details
+                        .source_exprs
+                        .push(TypedRoleExpr::source(&*val, code));
                 }
             }
         } else if let Some(sb) = set.setUpDownByStatement() {
@@ -950,7 +1038,9 @@ pub fn lower_statement<'input>(
     } else if let Some(search) = ctx.searchStatement() {
         details.operation = Some("SEARCH".to_owned());
         details.expression = Some(raw_text.clone());
-        details.source_exprs.push(TypedRoleExpr::source_no_lits(&*search, code));
+        details
+            .source_exprs
+            .push(TypedRoleExpr::source_no_lits(&*search, code));
         if let Some(p) = search.atEndPhrase() {
             details.at_end_statements = p
                 .statement_all()
@@ -960,7 +1050,9 @@ pub fn lower_statement<'input>(
         }
         for wp in search.searchWhen_all() {
             let condition = wp.condition().map(|c| {
-                details.source_exprs.push(TypedRoleExpr::condition(&*c, code));
+                details
+                    .source_exprs
+                    .push(TypedRoleExpr::condition(&*c, code));
                 clean_context_text(&*c, code)
             });
             let stmts = wp
@@ -977,12 +1069,24 @@ pub fn lower_statement<'input>(
     } else if ctx.gobackStatement().is_some() {
         details.operation = Some("GOBACK".to_owned());
         "GOBACK"
-    } else if ctx.stopStatement().is_some() {
+    } else if let Some(stop) = ctx.stopStatement() {
         details.operation = Some("STOP".to_owned());
         details.expression = Some(raw_text.clone());
+        details.stop_kind = Some(if stop.RUN().is_some() {
+            StopKind::Run
+        } else {
+            StopKind::Literal
+        });
         "STOP"
-    } else if ctx.exitStatement().is_some() {
+    } else if let Some(exit) = ctx.exitStatement() {
         details.operation = Some("EXIT".to_owned());
+        details.exit_kind = Some(if exit.PROGRAM().is_some() {
+            ExitKind::Program
+        } else if exit.get_child_count() > 1 {
+            ExitKind::Other
+        } else {
+            ExitKind::Plain
+        });
         "EXIT"
     } else if ctx.continueStatement().is_some() {
         "CONTINUE"
@@ -1009,7 +1113,9 @@ pub fn lower_statement<'input>(
             .into_iter()
             .map(|t| t.get_text())
             .collect();
-        details.raw_payload = Some(clean_exec_payload(&lines, "*>EXECCICS"));
+        let payload = clean_exec_payload(&lines, "*>EXECCICS");
+        details.cics_commands = extract_cics_commands(&payload);
+        details.raw_payload = Some(payload);
         "EXEC_CICS"
     } else if ctx.execSqlImsStatement().is_some() {
         details.subsystem = Some("SQLIMS".to_owned());
@@ -1038,14 +1144,18 @@ pub fn lower_statement<'input>(
     } else if let Some(recv) = ctx.receiveStatement() {
         if let Some(into) = recv.receiveIntoStatement() {
             if let Some(nd) = into.receiveNoData() {
-                details
-                    .aux_nested_statements
-                    .extend(lower_statements(&nd.statement_all(), code, source_map));
+                details.aux_nested_statements.extend(lower_statements(
+                    &nd.statement_all(),
+                    code,
+                    source_map,
+                ));
             }
             if let Some(wd) = into.receiveWithData() {
-                details
-                    .aux_nested_statements
-                    .extend(lower_statements(&wd.statement_all(), code, source_map));
+                details.aux_nested_statements.extend(lower_statements(
+                    &wd.statement_all(),
+                    code,
+                    source_map,
+                ));
             }
         }
         "RECEIVE"
@@ -1101,7 +1211,9 @@ fn apply_divide_giving(
         for g in gp.divideGiving_all() {
             if let Some(gid) = g.identifier() {
                 details.targets.push(clean_context_text(&*gid, code));
-                details.target_exprs.push(TypedRoleExpr::target(&*gid, code));
+                details
+                    .target_exprs
+                    .push(TypedRoleExpr::target(&*gid, code));
             }
         }
     }
@@ -1111,7 +1223,9 @@ fn apply_perform_type(pt: &PerformTypeContext<'_>, code: &str, details: &mut Sta
     if let Some(times) = pt.performTimes() {
         details.perform_type = Some("TIMES".to_owned());
         details.times_expr = Some(clean_context_text(&*times, code));
-        details.source_exprs.push(TypedRoleExpr::source_no_lits(&*times, code));
+        details
+            .source_exprs
+            .push(TypedRoleExpr::source_no_lits(&*times, code));
     } else if let Some(until) = pt.performUntil() {
         details.perform_type = Some("UNTIL".to_owned());
         details.until_condition = Some(clean_context_text(&*until, code));
@@ -1135,4 +1249,59 @@ fn clean_exec_payload(lines: &[String], tag: &str) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn extract_cics_commands(payload: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let bytes = payload.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'\'' || bytes[i] == b'"' {
+            let quote = bytes[i];
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == quote {
+                    i += 1;
+                    if i < bytes.len() && bytes[i] == quote {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'\''
+            && bytes[i] != b'"'
+        {
+            i += 1;
+        }
+        tokens.push(&payload[start..i]);
+    }
+
+    let mut cmds = Vec::new();
+    let mut at_start = true;
+    let mut words = tokens.into_iter();
+    while let Some(word) = words.next() {
+        if at_start
+            && word.eq_ignore_ascii_case("EXEC")
+            && words.next().is_some_and(|w| w.eq_ignore_ascii_case("CICS"))
+        {
+            if let Some(cmd) = words.next() {
+                cmds.push(cmd.to_ascii_uppercase());
+            }
+            at_start = false;
+        } else if word.eq_ignore_ascii_case("END-EXEC") {
+            at_start = true;
+        }
+    }
+    cmds
 }

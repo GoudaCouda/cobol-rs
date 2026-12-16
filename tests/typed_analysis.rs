@@ -3,7 +3,7 @@ use cobol_rs::{
     asg::{
         data_extractor::extract_data_division,
         procedure_extractor::{resolved_blocks, Operation},
-        statement_asg::OpenMode,
+        statement_asg::{ExitKind, OpenMode, StopKind},
     },
     MemoryCopybookResolver, ParseOptions,
 };
@@ -145,4 +145,44 @@ fn corresponding_is_a_statement_modifier() {
             .collect::<Vec<_>>(),
         [true, true, true, false, false]
     );
+}
+
+#[test]
+fn stop_exit_and_cics_commands_are_typed_in_statement_details() {
+    let p = analyze_str(
+        "       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TERMINALS.
+       PROCEDURE DIVISION.
+       MAIN.
+           IF WS-FLAG = 'A'
+               STOP 'BAD'
+           ELSE
+               STOP RUN
+           END-IF
+           EXEC CICS HANDLE ABEND LABEL(ERR) END-EXEC
+           EXEC CICS SEND TEXT FROM('EXEC CICS RETURN') END-EXEC
+           EXEC CICS RETURN END-EXEC
+           EXIT PROGRAM.
+       LEAVE-HERE.
+           EXIT.",
+        "term.cbl",
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let main = &p.procedure.paragraphs[0].statements;
+    assert_eq!(
+        main[0].details.then_statements[0].details.stop_kind,
+        Some(StopKind::Literal)
+    );
+    assert_eq!(
+        main[0].details.else_statements[0].details.stop_kind,
+        Some(StopKind::Run)
+    );
+    assert_eq!(
+        main[1].details.cics_commands,
+        vec!["HANDLE", "SEND", "RETURN"]
+    );
+    assert_eq!(main[2].details.exit_kind, Some(ExitKind::Program));
+    let leave = &p.procedure.paragraphs[1].statements;
+    assert_eq!(leave[0].details.exit_kind, Some(ExitKind::Plain));
 }
