@@ -80578,6 +80578,35 @@ fn COMMACHAR(&self, i: usize) -> Option<Rc<TerminalNode<'input,CobolParserContex
 
 }
 
+/// Distinguish `(start : length?)` reference modifiers from `(subscript)` calls in SLL mode.
+fn next_paren_is_ref_mod<S: antlr4rust::int_stream::IntStream + ?Sized>(input: &mut S) -> bool {
+    if input.la(1) != Cobol_LPARENCHAR {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut k = 1isize;
+    loop {
+        let t = input.la(k);
+        if t == antlr4rust::int_stream::EOF {
+            return false;
+        }
+        if t == Cobol_LPARENCHAR {
+            depth += 1;
+        } else if t == Cobol_RPARENCHAR {
+            depth -= 1;
+            if depth <= 0 {
+                return false;
+            }
+        } else if t == Cobol_COLONCHAR && depth == 1 {
+            return true;
+        }
+        k += 1;
+        if k > 1024 {
+            return false;
+        }
+    }
+}
+
 impl<'input> TableCallContextAttrs<'input> for TableCallContext<'input>{}
 
 impl<'input, I> CobolParser<'input, I>
@@ -80604,7 +80633,12 @@ where
 
 			recog.base.set_state(6069);
 			recog.err_handler.sync(&mut recog.base)?;
-			match  recog.interpreter.adaptive_predict(960,&mut recog.base)? {
+			let alt_960 = if next_paren_is_ref_mod(&mut recog.base.input) {
+				2
+			} else {
+				recog.interpreter.adaptive_predict(960,&mut recog.base)?
+			};
+			match alt_960 {
 				1 =>{
 					{
 					recog.base.set_state(6061); 
@@ -80659,6 +80693,7 @@ where
 						}
 						recog.base.set_state(6063); 
 						recog.err_handler.sync(&mut recog.base)?;
+						if next_paren_is_ref_mod(&mut recog.base.input) { break }
 						_alt = recog.interpreter.adaptive_predict(958,&mut recog.base)?;
 						if _alt==2 || _alt==INVALID_ALT { break }
 					}

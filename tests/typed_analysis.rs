@@ -186,3 +186,36 @@ fn stop_exit_and_cics_commands_are_typed_in_statement_details() {
     let leave = &p.procedure.paragraphs[1].statements;
     assert_eq!(leave[0].details.exit_kind, Some(ExitKind::Plain));
 }
+
+#[test]
+fn table_subscript_followed_by_reference_modifier_parses_strictly() {
+    let p = analyze_str(
+        "       IDENTIFICATION DIVISION.
+       PROGRAM-ID. REFMODSLL.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01  WS-TABLE.
+           05 WS-ITEM PIC X(10) OCCURS 5 TIMES.
+       01  WS-IDX-TAB.
+           05 WS-IDX PIC X(4) OCCURS 5 TIMES.
+       01  WS-POS PIC 9(4).
+       01  WS-OUT PIC X(10).
+       PROCEDURE DIVISION.
+       MAIN.
+           IF WS-ITEM (1) (1 : 4) = 'ABCD'
+               MOVE WS-ITEM (WS-POS) (2 : ) TO WS-OUT
+           END-IF
+           MOVE WS-ITEM (FUNCTION LENGTH (WS-IDX (1) (1 : 2))) TO WS-OUT
+           GOBACK.",
+        "refmod.cbl",
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(p.program_id, "REFMODSLL");
+    let data = extract_data_division(&p.data, "refmod.cbl");
+    let main = resolved_blocks(&p.procedure, &data).next().unwrap();
+    assert!(main
+        .statements
+        .iter()
+        .any(|s| s.verb == "IF" && !s.source_field_ids.is_empty()));
+}
